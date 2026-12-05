@@ -13,22 +13,23 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.0.0"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.86"
 authors = ["ocpi-rs contributors"]
 license = "MIT"
-repository = "https://github.com/EVLinked/ocpi-rs"
-homepage = "https://github.com/EVLinked/ocpi-rs"
+repository = "https://github.com/mobilityhub-vn/ocpi-rs"
+homepage = "https://github.com/mobilityhub-vn/ocpi-rs"
 description = "A modern, production-grade OCPI (Open Charge Point Interface) implementation in Rust"
 keywords = ["ocpi", "ev", "charging", "roaming", "emsp"]
 categories = ["network-programming", "web-programming", "api-bindings"]
 
 [workspace.dependencies]
-# Internal crates
-ocpi-types = { version = "0.0.0", path = "crates/ocpi-types" }
-ocpi-client = { version = "0.0.0", path = "crates/ocpi-client" }
-ocpi-server = { version = "0.0.0", path = "crates/ocpi-server" }
+# Internal crates. The packages are `mobilityhub-ocpi-*` (the plain names are
+# taken or generic on crates.io); each library keeps the import name `ocpi_*`.
+mobilityhub-ocpi-types = { version = "1.0.0", path = "crates/ocpi-types" }
+mobilityhub-ocpi-client = { version = "1.0.0", path = "crates/ocpi-client" }
+mobilityhub-ocpi-server = { version = "1.0.0", path = "crates/ocpi-server" }
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }

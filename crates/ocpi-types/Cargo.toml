@@ -1,5 +1,5 @@
 [package]
-name = "ocpi-types"
+name = "mobilityhub-ocpi-types"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,16 @@ homepage.workspace = true
 description = "Typed OCPI protocol models: response envelope, status codes, common data types, version negotiation."
 keywords.workspace = true
 categories.workspace = true
+readme = "README.md"
+
+# The package is `mobilityhub-ocpi-types` (RELEASING.md); the library keeps the
+# import name `ocpi_types`.
+[lib]
+name = "ocpi_types"
+
+# docs.rs shows the feature-gated items too.
+[package.metadata.docs.rs]
+all-features = true
 
 [dependencies]
 serde.workspace = true

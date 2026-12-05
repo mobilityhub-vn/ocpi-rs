@@ -1,5 +1,5 @@
 [package]
-name = "ocpi-cli"
+name = "mobilityhub-ocpi-cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,14 +10,15 @@ homepage.workspace = true
 description = "Command-line tools for OCPI: list a party's versions and validate response envelopes."
 keywords.workspace = true
 categories.workspace = true
+readme = "README.md"
 
 [[bin]]
 name = "ocpi"
 path = "src/main.rs"
 
 [dependencies]
-ocpi-types.workspace = true
-ocpi-client.workspace = true
+mobilityhub-ocpi-types.workspace = true
+mobilityhub-ocpi-client.workspace = true
 clap.workspace = true
 tokio.workspace = true
 url.workspace = true

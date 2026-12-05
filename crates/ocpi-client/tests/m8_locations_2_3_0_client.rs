@@ -121,9 +121,8 @@ const CONNECTOR_JSON: &str = r#"{
     "last_updated": "2015-03-16T10:10:02Z"
 }"#;
 
-/// The same connector, but with an undocumented `capabilities` value. It must
-/// fail to deserialize — the additive 2.3.0 path stays strict on enum values.
-const CONNECTOR_JSON_BAD_CAPABILITY: &str = r#"{
+/// A connector carrying a capability this crate does not list.
+const CONNECTOR_JSON_CUSTOM_CAPABILITY: &str = r#"{
     "id": "1",
     "standard": "IEC_62196_T2",
     "format": "CABLE",
@@ -182,10 +181,9 @@ async fn connector_handler(
     json_body(envelope(CONNECTOR_JSON)).into_response()
 }
 
-/// A second connector route replaying an undocumented `capabilities` value, so
-/// the client's 2.3.0 deserialize is what rejects it (not the server).
-async fn bad_connector_handler() -> impl IntoResponse {
-    json_body(envelope(CONNECTOR_JSON_BAD_CAPABILITY)).into_response()
+/// A second connector route replaying an unlisted `capabilities` value.
+async fn custom_connector_handler() -> impl IntoResponse {
+    json_body(envelope(CONNECTOR_JSON_CUSTOM_CAPABILITY)).into_response()
 }
 
 fn router() -> Router {
@@ -194,7 +192,7 @@ fn router() -> Router {
         .route("/locations/{id}", get(location_handler))
         .route("/locations/{id}/{uid}", get(evse_handler))
         .route("/locations/{id}/{uid}/{cid}", get(connector_handler))
-        .route("/bad/{id}/{uid}/{cid}", get(bad_connector_handler))
+        .route("/custom/{id}/{uid}/{cid}", get(custom_connector_handler))
 }
 
 async fn bind() -> (tokio::net::TcpListener, String) {
@@ -295,21 +293,21 @@ async fn m8_locations_2_3_0_sender_round_trip() {
     );
 }
 
-/// The crate's core promise on the additive path: an undocumented
-/// `ConnectorCapability` value is rejected on deserialize — the getter returns
-/// a decode error rather than silently coercing it away.
+/// `ConnectorCapability` is an `OpenEnum` in 2.3.0: a value this crate does not
+/// list reaches the caller as sent, and does not cost the connector.
 #[tokio::test]
-async fn m8_locations_2_3_0_rejects_unknown_connector_capability() {
+async fn m8_locations_2_3_0_keeps_an_unknown_connector_capability() {
     let (listener, base) = bind().await;
     serve(listener, router());
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
 
-    let bad_url = format!("{base}/bad");
-    let result = client
-        .get_connector_2_3_0(&bad_url, "LOC1", "3256", "1")
-        .await;
-    assert!(
-        matches!(result, Err(ClientError::Http(_))),
-        "an unknown ConnectorCapability must fail to deserialize, got {result:?}"
+    let url = format!("{base}/custom");
+    let connector = client
+        .get_connector_2_3_0(&url, "LOC1", "3256", "1")
+        .await
+        .expect("an unknown capability is allowed");
+    assert_eq!(
+        connector.capabilities[0].other(),
+        Some("ISO_15118_99_TELEPORT")
     );
 }

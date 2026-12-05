@@ -6,16 +6,53 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Added
-- **M0 bootstrap.** Cargo workspace with four crates: `ocpi-types`,
-  `ocpi-client`, `ocpi-server`, `ocpi-cli`.
-- OCPI response envelope, canonical status codes, foundational common data
-  types, and version-negotiation primitives in `ocpi-types`.
-- Async `versions()` client call and the `ocpi` CLI (`versions`, `validate`).
-- Receiver-side handler traits with an optional `axum` integration.
-- Strict CI (fmt, clippy `-D warnings`, tests, doctests, MSRV, coverage),
-  security workflows (`cargo-deny`, `cargo-audit`, OpenSSF Scorecard,
-  Dependabot), owner-trust governance, and the nightly development routine.
-- Vendored OCPI specifications under `specs/`.
+## [1.0.0] - 2026-12-06
 
-[Unreleased]: https://github.com/EVLinked/ocpi-rs/commits/main
+First release. Published on crates.io as `mobilityhub-ocpi-types`, `mobilityhub-ocpi-client`,
+`mobilityhub-ocpi-server` and `mobilityhub-ocpi-cli`; code imports `ocpi_types`, `ocpi_client` and
+`ocpi_server`.
+
+### Added
+
+- OCPI **2.1.1, 2.2, 2.2.1 and 2.3.0**: types, client requests and server routers for every module of
+  each version (2.3.0 includes Payments). 2.0-only partners are refused with `UnsupportedVersion`;
+  3.0 is recognised only.
+- Response envelope, status codes, pagination, message-routing headers and the credentials handshake.
+- The `ocpi` command line tool (`versions`, `validate`).
+- Conformance payloads from the specification, and a fuzz harness for decoding untrusted JSON.
+- Server authentication: `Auth`, `TokenVerifier`, `StaticTokens`.
+- `OpenEnum<T>` for values a partner adds on the 2.3.0 Location and CDR types.
+- Per-crate `LICENSE` and `README`, a publish dry run in CI, and RELEASING.md.
+
+### Changed
+
+For anyone who used the repository before this release (it had no tags):
+
+- **Packages are renamed** to `mobilityhub-ocpi-*`. Change the dependency name in `Cargo.toml`; imports
+  stay.
+- **Every module router takes an `Auth`.** The three credentials routers are unchanged.
+- **Money and tax rates are `rust_decimal::Decimal`**, not `f64`. The JSON is unchanged.
+- **The 2.3.0 open enum fields are `OpenEnum<T>`**, and `v2_3_0::CdrLocation` is its own type.
+- Public enums are `#[non_exhaustive]`.
+- The client reports a non-`1xxx` OCPI status as `ClientError::Status`, and an unreadable body as
+  `ClientError::Decode`, where it used to return `EmptyData`, `Http` or success.
+- Requests have timeouts: 10 s to connect, 30 s in total.
+- The minimum Rust version is 1.86.
+
+### Fixed
+
+- Six values of OCPI 2.3.0 were missing, and a payload using one failed as a whole: `MCS`, `SAE_J3400`,
+  `EMAID`, `EMPLOYEES`, `TAXIS`, `TENANTS`.
+- A rejected write, including `post_cdr`, could be reported as success (#254).
+- `get_sessions` followed any `Link` entry, not only `rel="next"`; a missing `X-Total-Count` dropped the
+  next link (#255).
+
+### Security
+
+- 27 of the 30 server routers accepted requests without checking `Authorization`.
+- `url` 2.5.9 (RUSTSEC-2026-0592) and `quinn-udp` 0.5.16 (RUSTSEC-2026-0538); `pin-project-lite`
+  moved off a yanked version.
+- Known: `chrono` is marked unmaintained (RUSTSEC-2026-0543) and stays in the 1.x API.
+
+[Unreleased]: https://github.com/mobilityhub-vn/ocpi-rs/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/mobilityhub-vn/ocpi-rs/releases/tag/v1.0.0

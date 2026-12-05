@@ -1,5 +1,5 @@
 [package]
-name = "ocpi-server"
+name = "mobilityhub-ocpi-server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,16 @@ homepage.workspace = true
 description = "OCPI server-side handler traits and optional axum routers for receiver interfaces."
 keywords.workspace = true
 categories.workspace = true
+readme = "README.md"
+
+# The package is `mobilityhub-ocpi-server` (RELEASING.md); the library keeps the
+# import name `ocpi_server`.
+[lib]
+name = "ocpi_server"
+
+# docs.rs shows the feature-gated items too.
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = []
@@ -17,7 +27,7 @@ default = []
 axum = ["dep:axum", "dep:subtle"]
 
 [dependencies]
-ocpi-types.workspace = true
+mobilityhub-ocpi-types.workspace = true
 thiserror.workspace = true
 axum = { workspace = true, optional = true }
 subtle = { workspace = true, optional = true }

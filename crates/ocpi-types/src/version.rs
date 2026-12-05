@@ -47,7 +47,7 @@ pub enum VersionNumber {
     /// `status_code` — the top-of-range mirror of the recognition-only 2.0 slice
     /// (`V2_0`). See [`specs/ocpi/3.0/README.md`] — *"defer logic, not schema."*
     ///
-    /// [`specs/ocpi/3.0/README.md`]: https://github.com/evlinked/ocpi-rs/blob/main/specs/ocpi/3.0/README.md
+    /// [`specs/ocpi/3.0/README.md`]: https://github.com/mobilityhub-vn/ocpi-rs/blob/main/specs/ocpi/3.0/README.md
     #[serde(rename = "3.0")]
     V3_0,
 }

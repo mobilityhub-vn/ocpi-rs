@@ -11559,34 +11559,35 @@ pub mod http {
         }
 
         #[test]
-        fn receiver_rejects_unknown_enum_values_on_deserialize() {
-            // 2.3.0 is an additive superset of 2.2.1, so it accepts every 2.2.1
-            // enum; the receiver's real guard is that a wholly *unknown* enum value
-            // is rejected on deserialize rather than silently coerced. An unknown
-            // `standard` fails to decode into the strict `Connector230`.
-            let bad_standard = ocpi_types::serde_json::json!({
+        fn receiver_keeps_open_enum_values_and_rejects_closed_ones() {
+            // `ConnectorType` is an OpenEnum in 2.3.0: a partner's own plug is
+            // kept. `PowerType` is a closed enum, so an unknown value is still
+            // rejected when the body is decoded.
+            let connector = ocpi_types::serde_json::json!({
                 "id": "1",
-                "standard": "NOT_A_REAL_PLUG",
+                "standard": "NOT_A_LISTED_PLUG",
                 "format": "SOCKET",
                 "power_type": "AC_3_PHASE",
                 "max_voltage": 400,
                 "max_amperage": 32,
                 "last_updated": "2024-06-01T10:00:00Z"
             });
+            let kept: Connector230 = ocpi_types::serde_json::from_value(connector.clone())
+                .expect("an unlisted ConnectorType is allowed");
+            assert_eq!(kept.standard.other(), Some("NOT_A_LISTED_PLUG"));
+
+            let mut closed = connector;
+            closed["power_type"] = ocpi_types::serde_json::json!("AC_9_PHASE");
             assert!(
-                ocpi_types::serde_json::from_value::<Connector230>(bad_standard).is_err(),
-                "2.3.0 Connector must reject an unknown ConnectorType"
+                ocpi_types::serde_json::from_value::<Connector230>(closed).is_err(),
+                "an unknown PowerType must be rejected"
             );
 
-            // An unknown ISO 15118 capability inside a full Location body is
-            // likewise rejected on the receiver path.
+            // The same inside a full Location body on the receiver path.
             let mut loc = ocpi_types::serde_json::to_value(sample_location_2_3_0()).unwrap();
             loc["evses"][0]["connectors"][0]["capabilities"] =
-                ocpi_types::serde_json::json!(["ISO_99999_MADE_UP"]);
-            assert!(
-                ocpi_types::serde_json::from_value::<Location230>(loc).is_err(),
-                "2.3.0 Location must reject an unknown Connector capability"
-            );
+                ocpi_types::serde_json::json!(["ACME_HANDSHAKE"]);
+            assert!(ocpi_types::serde_json::from_value::<Location230>(loc).is_ok());
         }
     }
 

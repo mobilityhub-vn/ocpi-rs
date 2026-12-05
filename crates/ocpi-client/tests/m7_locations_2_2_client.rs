@@ -265,7 +265,7 @@ async fn m7_locations_2_2_rejects_2_2_1_only_connector_enum() {
         .get_connector_2_2(&bad_url, "LOC1", "3256", "1")
         .await;
     assert!(
-        matches!(result, Err(ClientError::Http(_))),
+        matches!(result, Err(ClientError::Decode(_))),
         "a 2.2.1-only power_type must fail to deserialize on the 2.2 path, got {result:?}"
     );
 }

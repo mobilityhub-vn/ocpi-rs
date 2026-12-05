@@ -798,8 +798,8 @@ mod tests {
 
     #[test]
     fn unknown_connector_capability_is_rejected() {
-        // A value outside the strict enum is rejected on deserialize (the
-        // OpenEnum forward-compat policy is tracked in #184).
+        // The bare enum lists the known values. A field holds it as
+        // `OpenEnum<ConnectorCapability>`, which keeps any other string.
         let json = r#""ISO_15118_99_PLUG_AND_CHARGE""#;
         assert!(serde_json::from_str::<ConnectorCapability>(json).is_err());
     }

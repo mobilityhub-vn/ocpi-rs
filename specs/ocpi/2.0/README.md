@@ -27,4 +27,4 @@ not a blocker on M7.
 
 Upstream history: https://github.com/ocpi/ocpi
 
-[#182]: https://github.com/evlinked/ocpi-rs/issues/182
+[#182]: https://github.com/mobilityhub-vn/ocpi-rs/issues/182

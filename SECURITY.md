@@ -2,13 +2,14 @@
 
 ## Supported versions
 
-`ocpi-rs` is pre-1.0 and under active development. Security fixes target the
-latest `main` and the most recent tagged release.
+Security fixes are released for the latest 1.x version. They cover the
+`mobilityhub-ocpi-types`, `mobilityhub-ocpi-client`, `mobilityhub-ocpi-server`
+and `mobilityhub-ocpi-cli` packages.
 
 | Version | Supported |
 |---|---|
-| latest `main` / newest release | ✅ |
-| older tags | ❌ |
+| latest 1.x release and `main` | ✅ |
+| older releases | ❌ |
 
 ## Reporting a vulnerability
 
@@ -16,7 +17,7 @@ latest `main` and the most recent tagged release.
 
 Use GitHub's private vulnerability reporting:
 **Security → Report a vulnerability** on
-<https://github.com/EVLinked/ocpi-rs/security/advisories/new>.
+<https://github.com/mobilityhub-vn/ocpi-rs/security/advisories/new>.
 
 Please include: affected crate/version, a description, reproduction steps or a
 proof of concept, and the impact. We aim to acknowledge within 72 hours and to
@@ -39,3 +40,9 @@ OCPI parties exchange tokens and trust declared roles. When you build on
 `ocpi-rs`, treat all inbound payloads as untrusted: validate at the boundary,
 authenticate every request (`Authorization: Token …`), and never infer a peer's
 role — read it from the negotiated credentials.
+
+The server routers require a token through `Auth`. A verifier says who is
+calling, not which `{country_code}/{party_id}` they may touch: check that in your
+handlers when you serve several parties. `Auth::disabled()` removes the check.
+The credentials handshake makes your server request a URL that the peer sends;
+filter outbound traffic if your network has hosts a partner must not reach.

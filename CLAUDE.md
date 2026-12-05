@@ -38,7 +38,7 @@ priority driver.
 ### OCPI 2.0 — recognised, not implemented (M7, resolved)
 
 The 2.0 slice of milestone M7 is **done by graceful recognition, not by a type
-surface** ([#182](https://github.com/evlinked/ocpi-rs/issues/182)): 2.0 predates
+surface** ([#182](https://github.com/mobilityhub-vn/ocpi-rs/issues/182)): 2.0 predates
 the AsciiDoc spec and is not vendored upstream, so the contract is `VersionNumber`
 recognition + version negotiation degrading a 2.0-only partner to an explicit
 `UnsupportedVersion` `status_code` (fence: `negotiate_disjoint_returns_none`).
