@@ -313,7 +313,6 @@ async fn m8_hub_client_info_2_3_0_reuse_put_get_list_round_trip() {
     let next = meta
         .next_url
         .expect("a Link: rel=next header must advertise the second page");
-    let next = format!("{base}{next}");
 
     // ── Follow the next-page link to drain the pushed 2.3.0 party. ───────────
     let (page2, meta2) = client

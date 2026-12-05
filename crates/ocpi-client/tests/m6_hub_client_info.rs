@@ -123,10 +123,9 @@ async fn m6_hub_client_info_round_trip() {
         .next_url
         .expect("a Link: rel=next header must advertise the second page");
     assert!(
-        next_url.starts_with('/'),
-        "next link is a relative reference, got {next_url:?}"
+        next_url.starts_with(&base),
+        "next link is absolute, got {next_url:?}"
     );
-    let next_url = format!("{base}{next_url}");
 
     // ── Follow the next-page link to drain the remaining party. ─────────────
     let (page2, meta2) = client
