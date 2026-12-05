@@ -258,17 +258,64 @@ async fn acknowledged(response: reqwest::Response) -> Result<(), ClientError> {
 }
 
 /// The pagination headers of a response. Each is read on its own, so a missing
-/// count does not lose the `rel="next"` link.
-fn page_meta(headers: &reqwest::header::HeaderMap, requested_limit: u32) -> PaginationMeta {
-    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+/// count does not lose the `rel="next"` link. A relative link is resolved
+/// against the URL of the page it came with (RFC 8288).
+fn page_meta(response: &reqwest::Response, requested_limit: u32) -> PaginationMeta {
+    let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok());
+    let next_url = header("link")
+        .and_then(ocpi_types::transport::parse_next_link)
+        .map(|next| match response.url().join(&next) {
+            Ok(absolute) => absolute.into(),
+            Err(_) => next,
+        });
     PaginationMeta {
-        next_url: header("link").and_then(ocpi_types::transport::parse_next_link),
+        next_url,
         total_count: header("x-total-count")
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(0),
         limit: header("x-limit")
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(requested_limit),
+    }
+}
+
+/// A `/versions` list without the entries whose version number this crate does
+/// not know. `VersionNumber` is an `OpenEnum` in the specification: one such
+/// entry must not hide the versions both sides do share.
+async fn read_version_list(
+    response: reqwest::Response,
+) -> Result<Option<Vec<Version>>, ClientError> {
+    let envelope: OcpiResponse<Vec<ocpi_types::serde_json::Value>> =
+        read_envelope(response).await?;
+    let Some(entries) = envelope.data else {
+        return Ok(None);
+    };
+    let mut known = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let number = entry.get("version").and_then(|v| v.as_str());
+        // An entry that is malformed in any other way is still an error.
+        if number.is_some_and(|n| n.parse::<VersionNumber>().is_err()) {
+            continue;
+        }
+        known.push(ocpi_types::serde_json::from_value(entry)?);
+    }
+    Ok(Some(known))
+}
+
+/// The `Location` of a CDR the remote accepted.
+async fn stored_at(response: reqwest::Response) -> Result<String, ClientError> {
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    // A rejection arrives in the envelope. A success status with a `Location`
+    // and some other body means the CDR was stored: reporting an error would
+    // make the caller send it a second time.
+    match (acknowledged(response).await, location) {
+        (Ok(()) | Err(ClientError::Decode(_)), Some(location)) => Ok(location),
+        (Ok(()), None) => Err(ClientError::EmptyData),
+        (Err(error), _) => Err(error),
     }
 }
 
@@ -450,8 +497,9 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<Vec<Version>> = read_envelope(response).await?;
-        envelope.data.ok_or(ClientError::EmptyData)
+        read_version_list(response)
+            .await?
+            .ok_or(ClientError::EmptyData)
     }
 
     /// Fetch the endpoint details for a specific OCPI version (`GET <url>`).
@@ -819,10 +867,7 @@ impl OcpiClient {
         }
         let response = req.send().await?.error_for_status()?;
 
-        let meta = page_meta(
-            response.headers(),
-            params.limit.unwrap_or(DEFAULT_PAGE_LIMIT),
-        );
+        let meta = page_meta(&response, params.limit.unwrap_or(DEFAULT_PAGE_LIMIT));
 
         let envelope: OcpiResponse<Vec<Session>> = read_envelope(response).await?;
         let sessions = envelope.data.ok_or(ClientError::EmptyData)?;
@@ -1026,7 +1071,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let meta = page_meta(response.headers(), DEFAULT_PAGE_LIMIT);
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
         let envelope: OcpiResponse<Vec<Cdr>> = read_envelope(response).await?;
         let cdrs = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((cdrs, meta))
@@ -1074,14 +1119,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let location = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        // A rejection arrives in the envelope: report it before a missing header.
-        acknowledged(response).await?;
-        location.ok_or(ClientError::EmptyData)
+        stored_at(response).await
     }
 
     // ── Locations ─────────────────────────────────────────────────────────────
@@ -1135,7 +1173,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let meta = page_meta(response.headers(), DEFAULT_PAGE_LIMIT);
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
         let envelope: OcpiResponse<Vec<Location>> = read_envelope(response).await?;
         let locations = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((locations, meta))
@@ -1286,7 +1324,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let meta = page_meta(response.headers(), DEFAULT_PAGE_LIMIT);
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
         let envelope: OcpiResponse<Vec<Location2111>> = read_envelope(response).await?;
         let locations = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((locations, meta))
@@ -1438,7 +1476,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let meta = page_meta(response.headers(), DEFAULT_PAGE_LIMIT);
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
         let envelope: OcpiResponse<Vec<Location22>> = read_envelope(response).await?;
         let locations = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((locations, meta))
@@ -1586,7 +1624,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let meta = page_meta(response.headers(), DEFAULT_PAGE_LIMIT);
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
         let envelope: OcpiResponse<Vec<Location230>> = read_envelope(response).await?;
         let locations = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((locations, meta))
@@ -1730,7 +1768,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let meta = page_meta(response.headers(), DEFAULT_PAGE_LIMIT);
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
         let envelope: OcpiResponse<Vec<Session2111>> = read_envelope(response).await?;
         let sessions = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((sessions, meta))
@@ -1888,7 +1926,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let meta = page_meta(response.headers(), DEFAULT_PAGE_LIMIT);
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
         let envelope: OcpiResponse<Vec<Cdr2111>> = read_envelope(response).await?;
         let cdrs = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((cdrs, meta))
@@ -1944,14 +1982,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let location = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        // A rejection arrives in the envelope: report it before a missing header.
-        acknowledged(response).await?;
-        location.ok_or(ClientError::EmptyData)
+        stored_at(response).await
     }
 
     // ── CDRs (2.2) ────────────────────────────────────────────────────────────
@@ -2009,7 +2040,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let meta = page_meta(response.headers(), DEFAULT_PAGE_LIMIT);
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
         let envelope: OcpiResponse<Vec<Cdr22>> = read_envelope(response).await?;
         let cdrs = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((cdrs, meta))
@@ -2063,14 +2094,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let location = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        // A rejection arrives in the envelope: report it before a missing header.
-        acknowledged(response).await?;
-        location.ok_or(ClientError::EmptyData)
+        stored_at(response).await
     }
 
     // ── Tariffs ───────────────────────────────────────────────────────────────
@@ -2120,7 +2144,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let meta = page_meta(response.headers(), DEFAULT_PAGE_LIMIT);
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
         let envelope: OcpiResponse<Vec<Tariff>> = read_envelope(response).await?;
         let tariffs = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((tariffs, meta))
@@ -2278,7 +2302,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let meta = page_meta(response.headers(), DEFAULT_PAGE_LIMIT);
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
         let envelope: OcpiResponse<Vec<Tariff2111>> = read_envelope(response).await?;
         let tariffs = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((tariffs, meta))
@@ -2445,7 +2469,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let meta = page_meta(response.headers(), DEFAULT_PAGE_LIMIT);
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
         let envelope: OcpiResponse<Vec<Token2111>> = read_envelope(response).await?;
         let tokens = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((tokens, meta))
@@ -2620,7 +2644,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let meta = page_meta(response.headers(), DEFAULT_PAGE_LIMIT);
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
         let envelope: OcpiResponse<Vec<Token>> = read_envelope(response).await?;
         let tokens = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((tokens, meta))
@@ -3364,7 +3388,7 @@ impl OcpiClient {
             req = req.query(&[("limit", lim.to_string())]);
         }
         let response = req.send().await?.error_for_status()?;
-        let meta = page_meta(response.headers(), DEFAULT_PAGE_LIMIT);
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
         let envelope: OcpiResponse<Vec<ClientInfo>> = read_envelope(response).await?;
         let infos = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((infos, meta))
@@ -3426,7 +3450,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let meta = page_meta(response.headers(), DEFAULT_PAGE_LIMIT);
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
         let envelope: OcpiResponse<Vec<Terminal>> = read_envelope(response).await?;
         let terminals = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((terminals, meta))
@@ -3658,7 +3682,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let meta = page_meta(response.headers(), DEFAULT_PAGE_LIMIT);
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
         let envelope: OcpiResponse<Vec<FinancialAdviceConfirmation>> =
             read_envelope(response).await?;
         let confirmations = envelope.data.ok_or(ClientError::EmptyData)?;
@@ -3753,7 +3777,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let meta = page_meta(response.headers(), DEFAULT_PAGE_LIMIT);
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
         let envelope: OcpiResponse<Vec<Session230>> = read_envelope(response).await?;
         let sessions = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((sessions, meta))
@@ -3913,7 +3937,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let meta = page_meta(response.headers(), DEFAULT_PAGE_LIMIT);
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
         let envelope: OcpiResponse<Vec<Cdr230>> = read_envelope(response).await?;
         let cdrs = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((cdrs, meta))
@@ -3971,14 +3995,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let location = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        // A rejection arrives in the envelope: report it before a missing header.
-        acknowledged(response).await?;
-        location.ok_or(ClientError::EmptyData)
+        stored_at(response).await
     }
     // ── Tariffs (OCPI 2.3.0) ────────────────────────────────────────────────
 
@@ -4032,7 +4049,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let meta = page_meta(response.headers(), DEFAULT_PAGE_LIMIT);
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
         let envelope: OcpiResponse<Vec<Tariff230>> = read_envelope(response).await?;
         let tariffs = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((tariffs, meta))
@@ -4244,10 +4261,10 @@ impl VersionFetcher for OcpiVersionFetcher {
                 .map_err(|e| FetchError::Transport(e.to_string()))?
                 .error_for_status()
                 .map_err(|e| FetchError::Transport(e.to_string()))?;
-            let envelope: OcpiResponse<Vec<Version>> = read_envelope(response)
+            let versions = read_version_list(response)
                 .await
                 .map_err(|e| FetchError::Invalid(e.to_string()))?;
-            envelope.data.ok_or_else(|| {
+            versions.ok_or_else(|| {
                 FetchError::Invalid("response envelope contained no data".to_string())
             })
         })
@@ -4307,10 +4324,10 @@ impl LegacyVersionFetcher for OcpiVersionFetcher {
                 .map_err(|e| FetchError::Transport(e.to_string()))?
                 .error_for_status()
                 .map_err(|e| FetchError::Transport(e.to_string()))?;
-            let envelope: OcpiResponse<Vec<Version>> = read_envelope(response)
+            let versions = read_version_list(response)
                 .await
                 .map_err(|e| FetchError::Invalid(e.to_string()))?;
-            envelope.data.ok_or_else(|| {
+            versions.ok_or_else(|| {
                 FetchError::Invalid("response envelope contained no data".to_string())
             })
         })

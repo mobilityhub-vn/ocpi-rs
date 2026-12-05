@@ -153,3 +153,79 @@ async fn a_partner_that_stops_answering_times_out() {
         "{error:?}"
     );
 }
+
+#[tokio::test]
+async fn a_version_the_crate_does_not_know_does_not_hide_the_others() {
+    const LIST: &str = r#"{"data":[
+        {"version":"2.1","url":"https://p.test/2.1"},
+        {"version":"2.2.1","url":"https://p.test/2.2.1"},
+        {"version":"9.9.9","url":"https://p.test/9"}],
+        "status_code":1000,"timestamp":"2026-01-01T00:00:00Z"}"#;
+    let base = answering(vec![], LIST).await;
+    let versions = client(&base).versions().await.expect("versions");
+    let numbers: Vec<&str> = versions.iter().map(|v| v.version.as_str()).collect();
+    assert_eq!(numbers, ["2.2.1"]);
+
+    // A malformed entry is not the same thing, and still fails.
+    const BROKEN: &str = r#"{"data":[{"version":"2.2.1"}],
+        "status_code":1000,"timestamp":"2026-01-01T00:00:00Z"}"#;
+    let base = answering(vec![], BROKEN).await;
+    let result = client(&base).versions().await;
+    assert!(matches!(result, Err(ClientError::Decode(_))), "{result:?}");
+}
+
+#[tokio::test]
+async fn a_relative_next_link_is_resolved_against_the_page() {
+    const PAGE: &str = r#"{"data":[],"status_code":1000,"timestamp":"2026-01-01T00:00:00Z"}"#;
+    for (link, path) in [
+        (r#"<?offset=50&limit=50>; rel="next""#, "/ocpi/sessions"),
+        (r#"</other?offset=50>; rel="next""#, "/other"),
+    ] {
+        let base = answering(vec![(header::LINK, link)], PAGE).await;
+        let (_, meta) = client(&base)
+            .get_sessions(
+                &format!("{base}/ocpi/sessions?date_from=2026-01-01T00:00:00Z"),
+                &PaginatedParams::default(),
+            )
+            .await
+            .expect("page");
+        let next = meta.next_url.expect("next");
+        assert!(
+            next.starts_with(&format!("{base}{path}?offset=50")),
+            "{next}"
+        );
+    }
+}
+
+fn a_cdr() -> ocpi_types::v2_2_1::Cdr {
+    ocpi_types::serde_json::from_str(include_str!("../../../conformance/2.2.1/cdrs/cdr.json"))
+        .expect("fixture CDR")
+}
+
+#[tokio::test]
+async fn a_stored_cdr_is_reported_even_if_the_body_is_not_an_envelope() {
+    // Sending it again would bill the session twice.
+    let base = answering(
+        vec![(header::LOCATION, "https://emsp.test/cdrs/1")],
+        "Created",
+    )
+    .await;
+    let location = client(&base)
+        .post_cdr(&format!("{base}/cdrs"), &a_cdr())
+        .await
+        .expect("stored");
+    assert_eq!(location, "https://emsp.test/cdrs/1");
+}
+
+#[tokio::test]
+async fn a_refused_cdr_is_an_error_even_with_a_location() {
+    let base = answering(
+        vec![(header::LOCATION, "https://emsp.test/cdrs/1")],
+        REJECTED,
+    )
+    .await;
+    let result = client(&base)
+        .post_cdr(&format!("{base}/cdrs"), &a_cdr())
+        .await;
+    assert_rejected(result, OcpiStatusCode::InvalidParameters);
+}

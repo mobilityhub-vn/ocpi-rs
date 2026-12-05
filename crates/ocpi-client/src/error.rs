@@ -47,8 +47,8 @@ pub enum ClientError {
 
     /// The requested resource was not found on the remote party.
     ///
-    /// Typically returned when the remote responds with OCPI status code
-    /// `2003` (`UnknownLocation`) or HTTP 404.
+    /// Returned for HTTP 404. A rejection that arrives as an OCPI status code,
+    /// `2003` (`UnknownLocation`) among them, is [`ClientError::Status`].
     #[error("resource not found on remote")]
     NotFound,
 }
