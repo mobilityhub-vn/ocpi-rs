@@ -802,13 +802,9 @@ impl CredentialsConfig {
 
     /// Invalidate `token`, removing it from the registry if present.
     ///
-    /// Unlike [`delete`](Self::delete) this never errors on an unknown token —
-    /// it is used to burn the single-use bootstrap *Token A* once registration
-    /// completes. Per `specs/ocpi/2.2.1/credentials.asciidoc` §Registration the
-    /// Sender switches to *Token C* (the server's
-    /// [`own_credentials`](Self::own_credentials) token) for every subsequent
-    /// request, and `CREDENTIALS_TOKEN_A` "MAY no longer be used". Returns
-    /// `true` if the token was present.
+    /// Unlike [`delete`](Self::delete) this never errors on an unknown token.
+    /// Returns `true` if the token was present. A Token A is withdrawn with
+    /// [`revoke_token_a`](Self::revoke_token_a) instead.
     pub fn invalidate(&self, token: &str) -> bool {
         self.registered
             .write()
@@ -1165,9 +1161,8 @@ impl Credentials2111Config {
 
     /// Invalidate `token`, removing it from the registry if present.
     ///
-    /// Unlike [`delete`](Self::delete) this never errors on an unknown token —
-    /// it is used to burn the single-use bootstrap *Token A* once registration
-    /// completes. Returns `true` if the token was present.
+    /// Unlike [`delete`](Self::delete) this never errors on an unknown token.
+    /// Returns `true` if the token was present.
     pub fn invalidate(&self, token: &str) -> bool {
         self.registered
             .write()
@@ -1496,8 +1491,8 @@ impl Credentials230Config {
         Ok(Some(details.endpoints))
     }
 
-    /// Invalidate `token`, removing it from the registry if present (used to
-    /// burn the single-use bootstrap *Token A*). Returns `true` if present.
+    /// Remove `token` from the registry if present, without an error. Returns
+    /// `true` if it was.
     pub fn invalidate(&self, token: &str) -> bool {
         self.registered
             .write()
@@ -7476,7 +7471,13 @@ pub mod http {
     /// - `PUT    /credentials` — update an existing registration; HTTP 405 if not registered
     /// - `DELETE /credentials` — revoke a registration; HTTP 405 if not registered
     ///
-    /// All routes validate the `Authorization: Token <base64>` header.
+    /// A `POST` needs a Token A issued with
+    /// [`CredentialsConfig::issue_token_a`]; the others need the Token C the
+    /// server answered with. `POST` and `PUT` each issue a new Token C. If the
+    /// answer to a `PUT` is lost, the partner holds a dead token: remove the
+    /// registration ([`CredentialsConfig::registrations`],
+    /// [`CredentialsConfig::delete`]) and issue a new Token A.
+    ///
     /// Pass an `Arc<`[`CredentialsConfig`]`>` so the same store can be shared
     /// with other handlers or inspected by the host application.
     pub fn credentials_router(config: Arc<CredentialsConfig>) -> Router {
@@ -7676,11 +7677,9 @@ pub mod http {
     /// Build an axum router for the **OCPI 2.1.1** Credentials module.
     ///
     /// Exposes `GET/POST/PUT/DELETE /credentials` over the flat 2.1.1
-    /// [`Credentials2111`] object, running the same Token A→B→C registration
-    /// semantics as [`credentials_router`]: the registry is keyed by the issued
-    /// *Token C* (`own_credentials.token`) and the bootstrap *Token A* is burned
-    /// on a successful `POST`. The 2.1.1 fetch-back is not performed (see
-    /// [`Credentials2111Config`]).
+    /// [`Credentials2111`] object, with the same Token A→B→C registration as
+    /// [`credentials_router`]. The fetch-back runs when the store was built with
+    /// [`Credentials2111Config::new_with_fetcher`].
     pub fn credentials_2_1_1_router(config: Arc<Credentials2111Config>) -> Router {
         Router::new()
             .route(
@@ -7857,10 +7856,8 @@ pub mod http {
     /// Build an axum router for the **OCPI 2.3.0** Credentials module.
     ///
     /// Exposes `GET/POST/PUT/DELETE /credentials` over the [`Credentials230`]
-    /// fork (the `hub_party_id` addition, #179), running the *same* Token A→B→C
-    /// registration semantics as [`credentials_router`] — the registry is keyed
-    /// by the issued *Token C* (`own_credentials.token`), the bootstrap *Token A*
-    /// is burned on a successful `POST`, and the spec-mandated fetch-back runs
+    /// fork (the `hub_party_id` addition, #179), with the same Token A→B→C
+    /// registration as [`credentials_router`]. The spec-mandated fetch-back runs
     /// over the shared role-bearing [`VersionFetcher`](crate::VersionFetcher) (2.3.0 reuses the 2.2.1
     /// Versions layer). Only the (de)serialize target differs, so a Hub
     /// partner's `hub_party_id` survives the exchange instead of being dropped
@@ -12191,9 +12188,8 @@ pub mod http {
     // ── Credentials handler tests (#76) ────────────────────────────────────────
     //
     // Drive the axum handlers directly (no live socket) to assert the OCPI 2.2.1
-    // registration token semantics: the registry is keyed by the issued Token C
-    // (`own_credentials.token`), and the bootstrap Token A is burned on a
-    // successful POST. Spec: `specs/ocpi/2.2.1/credentials.asciidoc` §Registration.
+    // registration token semantics: a POST needs an issued Token A, which it
+    // spends, and answers with a new Token C. Spec: `specs/ocpi/2.2.1/credentials.asciidoc` §Registration.
     #[cfg(test)]
     mod credentials_tests {
         use super::*;
@@ -12228,7 +12224,7 @@ pub mod http {
             headers
         }
 
-        // The server hands back Token C; the sender bootstraps with Token A and
+        // The server issues Token C; the sender bootstraps with Token A and
         // offers its own Token B in the POST body (used only for the fetch-back).
         fn config() -> Arc<CredentialsConfig> {
             let store = CredentialsConfig::new(creds("TOKEN_C"));
@@ -12248,7 +12244,7 @@ pub mod http {
             let resp =
                 credentials_post(State(cfg.clone()), auth("TOKEN_A"), Json(creds("TOKEN_B"))).await;
             assert_eq!(resp.status(), StatusCode::OK);
-            // Registration is keyed by the issued Token C, not the bearer.
+            // Registered under the issued Token C, not the bearer.
             assert!(cfg.is_registered(&token_c(&cfg)));
             // The bootstrap Token A is burned; the sender's Token B is the
             // receiver→sender direction and never authenticates the receiver.

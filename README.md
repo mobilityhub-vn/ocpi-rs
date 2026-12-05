@@ -83,6 +83,8 @@ let app = versions_router(versions, Auth::verifier(HandshakeTokens(store.clone()
 `HandshakeTokens` lets Token A read `/versions`; module routers given the store itself refuse it.
 A successful registration spends Token A. Use a long random value for it. The stores are in memory:
 save `store.registrations()` and restore with `register_with_endpoints` to survive a restart.
+If the answer to a partner's `PUT` is lost, they hold a dead token: `delete` the registration and
+issue a new Token A.
 
 **A verifier tells who is calling, not what they may touch.** A caller with a valid token can name any
 `{country_code}/{party_id}` in a path. A server for more than one party has to check that itself.
