@@ -4,7 +4,7 @@
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ClientError {
-    /// The underlying HTTP request failed.
+    /// The underlying HTTP request failed, including an HTTP 4xx or 5xx status.
     #[error(transparent)]
     Http(#[from] reqwest::Error),
 
@@ -12,11 +12,26 @@ pub enum ClientError {
     #[error("invalid URL: {0}")]
     Url(#[from] url::ParseError),
 
+    /// The remote answered with an HTTP success status and an OCPI status code
+    /// outside the `1xxx` (success) range.
+    #[error("OCPI status {code}: {message}", code = .code.code(), message = .message.as_deref().unwrap_or(.code.message()))]
+    Status {
+        /// The `status_code` of the envelope.
+        code: ocpi_types::OcpiStatusCode,
+        /// The `status_message` of the envelope, if the remote sent one.
+        message: Option<String>,
+    },
+
+    /// The response body was not a readable OCPI envelope.
+    #[error("invalid OCPI response: {0}")]
+    Decode(#[from] ocpi_types::serde_json::Error),
+
     /// The response envelope reported success but carried no `data`.
     #[error("response envelope contained no data")]
     EmptyData,
 
-    /// The response carried a non-success OCPI status code.
+    /// An OCPI protocol error raised by `ocpi-types`. A rejection sent by the
+    /// remote is [`ClientError::Status`].
     #[error(transparent)]
     Ocpi(#[from] ocpi_types::OcpiError),
 

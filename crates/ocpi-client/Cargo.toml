@@ -31,4 +31,6 @@ rust_decimal = { workspace = true, features = ["macros"] }
 ocpi-server = { workspace = true, features = ["axum"] }
 ocpi-types.workspace = true
 axum.workspace = true
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["net", "time"] }
+# Builds a client with a short timeout in the envelope tests.
+reqwest.workspace = true
