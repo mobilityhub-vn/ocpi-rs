@@ -41,6 +41,7 @@ use crate::v2_2_1::{TariffElement, TariffType};
 ///
 /// Spec: `specs/ocpi/2.3.0/mod_tariffs.asciidoc` — TaxIncluded enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum TaxIncluded {
     /// Taxes are included in the prices in this tariff.
     #[serde(rename = "YES")]

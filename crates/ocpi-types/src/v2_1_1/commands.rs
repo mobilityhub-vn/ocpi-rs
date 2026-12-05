@@ -49,6 +49,7 @@ use super::Token;
 /// `specs/ocpi/2.1.1/OCPI_2.1.1.pdf`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum CommandType {
     /// Request the Charge Point to reserve a (specific) EVSE for a Token, now.
     ReserveNow,
@@ -76,6 +77,7 @@ pub enum CommandType {
 /// Spec: OCPI 2.1.1 — *Commands* module, `CommandResponseType` enum (§13.4.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum CommandResponseType {
     /// The requested command is not supported by this CPO, Charge Point, or EVSE.
     NotSupported,

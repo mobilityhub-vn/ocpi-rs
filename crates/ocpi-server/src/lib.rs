@@ -122,6 +122,7 @@ use ocpi_types::v2_3_0::Credentials as Credentials230;
 
 /// An error raised while handling an inbound OCPI request.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ServerError {
     /// A wrapped error originating from the type layer.
     #[error(transparent)]
@@ -350,6 +351,7 @@ pub trait CredentialsHandler {
 /// ([`OcpiStatusCode::UnableToUseClientApi`]) in the `POST`/`PUT /credentials`
 /// response — the server could not use the client's API.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum FetchError {
     /// The HTTP request to the client's `/versions` or version-details
     /// endpoint failed (connection error, non-2xx status, …).
@@ -3781,19 +3783,11 @@ impl std::fmt::Debug for TokensConfig {
 }
 
 fn token_type_str(t: TokenType) -> &'static str {
-    match t {
-        TokenType::AdHocUser => "AD_HOC_USER",
-        TokenType::AppUser => "APP_USER",
-        TokenType::Other => "OTHER",
-        TokenType::Rfid => "RFID",
-    }
+    t.as_str()
 }
 
 fn token_type_2_1_1_str(t: TokenType2111) -> &'static str {
-    match t {
-        TokenType2111::Other => "OTHER",
-        TokenType2111::Rfid => "RFID",
-    }
+    t.as_str()
 }
 
 impl TokensConfig {

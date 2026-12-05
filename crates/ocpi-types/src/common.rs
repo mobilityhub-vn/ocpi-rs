@@ -18,6 +18,7 @@ use crate::OcpiError;
 /// Spec: `specs/ocpi/2.2.1/types.asciidoc` — Role enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum Role {
     /// Charge Point Operator.
     #[serde(rename = "CPO")]
@@ -337,6 +338,7 @@ pub struct Price {
 /// Spec: `specs/ocpi/2.2.1/mod_locations.asciidoc` — EnergySourceCategory enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum EnergySourceCategory {
     /// Nuclear power sources.
     Nuclear,
@@ -378,6 +380,7 @@ pub struct EnergySource {
 /// Spec: `specs/ocpi/2.2.1/mod_locations.asciidoc` — EnvironmentalImpactCategory enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum EnvironmentalImpactCategory {
     /// Produced nuclear waste in grams per kilowatthour.
     NuclearWaste,

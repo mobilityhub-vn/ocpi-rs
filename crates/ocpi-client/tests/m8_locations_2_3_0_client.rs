@@ -240,7 +240,10 @@ async fn m8_locations_2_3_0_sender_round_trip() {
     assert_eq!(loc.parking_places.len(), 1);
     assert_eq!(
         loc.parking_places[0].vehicle_types,
-        vec![VehicleType::PersonalVehicle, VehicleType::Disabled],
+        vec![
+            VehicleType::PersonalVehicle.into(),
+            VehicleType::Disabled.into()
+        ],
         "the parking-report vehicle types survive on the 2.3.0 path"
     );
     // EVSE-level 2.3.0 additions.
@@ -255,11 +258,11 @@ async fn m8_locations_2_3_0_sender_round_trip() {
     );
     // Connector-level 2.3.0 addition: the ISO 15118 flag, plus the base enums.
     let connector = &evse.connectors[0];
-    assert_eq!(connector.standard, ConnectorType::Iec62196T2);
+    assert_eq!(connector.standard, ConnectorType::Iec62196T2.into());
     assert_eq!(connector.power_type, PowerType::Ac3Phase);
     assert_eq!(
         connector.capabilities,
-        vec![ConnectorCapability::Iso1511820PlugAndCharge],
+        vec![ConnectorCapability::Iso1511820PlugAndCharge.into()],
         "the ISO 15118 Plug-and-Charge flag is not dropped"
     );
 
@@ -279,8 +282,8 @@ async fn m8_locations_2_3_0_sender_round_trip() {
     assert_eq!(
         connector.capabilities,
         vec![
-            ConnectorCapability::Iso1511802PlugAndCharge,
-            ConnectorCapability::Iso1511820PlugAndCharge,
+            ConnectorCapability::Iso1511802PlugAndCharge.into(),
+            ConnectorCapability::Iso1511820PlugAndCharge.into(),
         ]
     );
 

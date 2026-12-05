@@ -19,11 +19,23 @@ use crate::common::{CiString36, CiString64, DisplayText};
 /// (`specs/ocpi/2.1.1/OCPI_2.1.1.pdf`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum TokenType {
     /// Other token type.
     Other,
     /// RFID token read by the charge point reader.
     Rfid,
+}
+
+impl TokenType {
+    /// The value as it is spelled on the wire.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Other => "OTHER",
+            Self::Rfid => "RFID",
+        }
+    }
 }
 
 // ── Token ─────────────────────────────────────────────────────────────────────

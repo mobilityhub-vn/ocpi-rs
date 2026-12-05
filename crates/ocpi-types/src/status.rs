@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 /// without data loss.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(from = "u16", into = "u16")]
+#[non_exhaustive]
 pub enum OcpiStatusCode {
     /// `1000` — generic success.
     Success,

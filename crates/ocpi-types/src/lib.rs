@@ -48,6 +48,7 @@ pub mod common;
 pub mod decimal;
 pub mod envelope;
 pub mod error;
+pub mod open_enum;
 pub mod status;
 pub mod transport;
 pub mod version;
@@ -64,6 +65,7 @@ pub use common::{
 };
 pub use envelope::{OcpiPaged, OcpiResponse};
 pub use error::OcpiError;
+pub use open_enum::OpenEnum;
 pub use status::OcpiStatusCode;
 pub use v2_2_1::{
     ActiveChargingProfile, ActiveChargingProfileResult, AdditionalGeoLocation, AllowedType,

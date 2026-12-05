@@ -18,6 +18,7 @@ use crate::common::{CiString36, DisplayText, EnergyMix, Url};
 /// (`specs/ocpi/2.1.1/OCPI_2.1.1.pdf`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum TariffDimensionType {
     /// Defined in kWh, `step_size` multiplier: 1 Wh.
     Energy,

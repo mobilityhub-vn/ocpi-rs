@@ -138,7 +138,7 @@ pub use tariffs::{PriceLimit, Tariff, TaxIncluded};
 // `tariffs` list. All other sub-objects (`CdrToken`, `CdrLocation`,
 // `ChargingPeriod`, `SignedData`, `SessionStatus`) stay wire-identical re-exports.
 mod cdrs;
-pub use cdrs::Cdr;
+pub use cdrs::{Cdr, CdrLocation};
 mod sessions;
 pub use sessions::Session;
 
@@ -151,8 +151,8 @@ pub use sessions::Session;
 // below; every still-wire-identical 2.2.1 type remains reachable here unchanged.
 pub use crate::v2_2_1::{
     AuthMethod, AuthorizationInfo, CancelReservation, Capability, CdrDimension, CdrDimensionType,
-    CdrLocation, CdrToken, ChargingPeriod, ChargingPreferences, ChargingPreferencesResponse,
-    ChargingProfile, ChargingProfilePeriod, ChargingProfileResponse, ChargingProfileResponseType,
+    CdrToken, ChargingPeriod, ChargingPreferences, ChargingPreferencesResponse, ChargingProfile,
+    ChargingProfilePeriod, ChargingProfileResponse, ChargingProfileResponseType,
     ChargingProfileResult, ChargingProfileResultType, ChargingRateUnit, ClearProfileResult,
     ClientInfo, CommandResponse, CommandResponseType, CommandResult, CommandResultType,
     CommandType, ConnectionStatus, ConnectorFormat, ConnectorType, DayOfWeek, EnergyContract,

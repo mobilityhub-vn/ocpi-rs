@@ -2,6 +2,7 @@
 
 /// Something went wrong while talking to a remote OCPI party.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ClientError {
     /// The underlying HTTP request failed.
     #[error(transparent)]

@@ -46,6 +46,7 @@ use crate::common::CiString36;
 /// Spec: OCPI 2.1.1 — *CDRs* module, `AuthMethod` enum (§10.4.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum AuthMethod {
     /// Authentication request was sent to the eMSP.
     AuthRequest,
@@ -68,6 +69,7 @@ pub enum AuthMethod {
 /// Spec: OCPI 2.1.1 — *CDRs* module, `CdrDimensionType` enum (§10.4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum CdrDimensionType {
     /// Consumed energy in kWh (default `step_size` 1 Wh).
     Energy,
@@ -128,6 +130,7 @@ pub struct ChargingPeriod {
 /// Spec: OCPI 2.1.1 — *Sessions* module, `SessionStatus` enum (§9.4.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum SessionStatus {
     /// Accepted and active; the EV is, or can be, charging.
     Active,

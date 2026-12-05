@@ -106,21 +106,13 @@ use ocpi_types::v2_3_0::Credentials as Credentials230;
 use url::Url;
 
 fn token_type_str(t: TokenType) -> &'static str {
-    match t {
-        TokenType::AdHocUser => "AD_HOC_USER",
-        TokenType::AppUser => "APP_USER",
-        TokenType::Other => "OTHER",
-        TokenType::Rfid => "RFID",
-    }
+    t.as_str()
 }
 
 /// The OCPI **2.1.1** [`TokenType2111`] `?type=` query value. 2.1.1 defines only
 /// `OTHER` and `RFID` (the `AD_HOC_USER` / `APP_USER` variants are 2.2 additions).
 fn token_type_2_1_1_str(t: TokenType2111) -> &'static str {
-    match t {
-        TokenType2111::Other => "OTHER",
-        TokenType2111::Rfid => "RFID",
-    }
+    t.as_str()
 }
 
 /// Negotiate the highest OCPI version supported by both parties.
