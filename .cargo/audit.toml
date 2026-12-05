@@ -1,0 +1,6 @@
+# cargo-audit configuration. Run: cargo audit --deny warnings
+[advisories]
+# chrono is unmaintained (RUSTSEC-2026-0543) but is part of the public API of
+# `ocpi-types`; replacing it is a breaking change reserved for a major version.
+# Informational only, not a vulnerability. Mirrored in deny.toml.
+ignore = ["RUSTSEC-2026-0543"]
