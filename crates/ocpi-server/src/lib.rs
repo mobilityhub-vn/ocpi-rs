@@ -447,6 +447,25 @@ fn select_best_version<'a>(
         .max_by_key(|v| v.version)
 }
 
+#[cfg(test)]
+trait HasRegistration {
+    fn token_c(&self) -> Option<String>;
+}
+
+#[cfg(test)]
+macro_rules! has_registration {
+    ($($store:ty),+) => {$(
+        impl HasRegistration for std::sync::Arc<$store> {
+            fn token_c(&self) -> Option<String> {
+                self.registrations().first().map(|(token, _)| token.clone())
+            }
+        }
+    )+};
+}
+
+#[cfg(test)]
+has_registration!(CredentialsConfig, Credentials2111Config);
+
 // ── CredentialsConfig ─────────────────────────────────────────────────────────
 
 /// A registered remote party: their [`Credentials`] plus, when the
@@ -473,7 +492,9 @@ pub struct RegisteredParty {
 /// [`http::credentials_router`] instead, and keep the trait for custom
 /// out-of-process implementations.
 pub struct CredentialsConfig {
-    /// The credentials this server returns on every successful request.
+    /// What this server answers with: its URL and roles. The `token` field is
+    /// ignored, because the handshake issues a new Token C at every
+    /// registration and update.
     pub own_credentials: Credentials,
     /// Issued, unused Token A values.
     token_a: std::sync::RwLock<std::collections::HashSet<String>>,
@@ -662,6 +683,76 @@ impl CredentialsConfig {
         Ok(())
     }
 
+    /// The registrations in the store: each Token C with the party that holds
+    /// it. The handshake issues the token, and the store is in memory, so
+    /// persist these and restore them with [`Self::register_with_endpoints`]
+    /// to survive a restart.
+    #[must_use]
+    pub fn registrations(&self) -> Vec<(String, RegisteredParty)> {
+        self.registered
+            .read()
+            .expect("lock not poisoned")
+            .iter()
+            .map(|(token, party)| (token.clone(), party.clone()))
+            .collect()
+    }
+
+    /// `true` while a party is registered: one store serves one partner.
+    #[cfg(feature = "axum")]
+    fn has_registration(&self) -> bool {
+        !self
+            .registered
+            .read()
+            .expect("lock not poisoned")
+            .is_empty()
+    }
+
+    /// Register the first party under a freshly issued Token C. Checked and
+    /// inserted under one lock, so two `POST`s cannot both succeed.
+    #[cfg(feature = "axum")]
+    fn register_issued(
+        &self,
+        token_c: &str,
+        credentials: Credentials,
+        endpoints: Option<Vec<Endpoint>>,
+    ) -> Result<(), ServerError> {
+        let mut map = self.registered.write().expect("lock not poisoned");
+        if !map.is_empty() {
+            return Err(ServerError::AlreadyRegistered);
+        }
+        map.insert(
+            token_c.to_owned(),
+            RegisteredParty {
+                credentials,
+                endpoints,
+            },
+        );
+        Ok(())
+    }
+
+    /// Move a registration from the Token C `old` to `new`, which ends `old`.
+    #[cfg(feature = "axum")]
+    fn rotate(
+        &self,
+        old: &str,
+        new: &str,
+        credentials: Credentials,
+        endpoints: Option<Vec<Endpoint>>,
+    ) -> Result<(), ServerError> {
+        let mut map = self.registered.write().expect("lock not poisoned");
+        if map.remove(old).is_none() {
+            return Err(ServerError::NotRegistered);
+        }
+        map.insert(
+            new.to_owned(),
+            RegisteredParty {
+                credentials,
+                endpoints,
+            },
+        );
+        Ok(())
+    }
+
     /// Return the endpoint catalogue stored for a registered party, if any.
     ///
     /// Returns `None` when the token is unknown or when the party registered
@@ -759,8 +850,9 @@ impl CredentialsConfig {
 /// [`new`](Self::new) registers parties without an endpoint catalogue (the same
 /// path [`CredentialsConfig`] takes when no fetcher is configured).
 pub struct Credentials2111Config {
-    /// The credentials this server returns on every successful request — its
-    /// `token` is the issued *Token C* the registry is keyed by.
+    /// What this server answers with: its URL and roles. The `token` field is
+    /// ignored, because the handshake issues a new Token C at every
+    /// registration and update.
     pub own_credentials: Credentials2111,
     /// Issued, unused Token A values.
     token_a: std::sync::RwLock<std::collections::HashSet<String>>,
@@ -955,6 +1047,76 @@ impl Credentials2111Config {
         Ok(())
     }
 
+    /// The registrations in the store: each Token C with the party that holds
+    /// it. The handshake issues the token, and the store is in memory, so
+    /// persist these and restore them with [`Self::register_with_endpoints`]
+    /// to survive a restart.
+    #[must_use]
+    pub fn registrations(&self) -> Vec<(String, RegisteredParty2111)> {
+        self.registered
+            .read()
+            .expect("lock not poisoned")
+            .iter()
+            .map(|(token, party)| (token.clone(), party.clone()))
+            .collect()
+    }
+
+    /// `true` while a party is registered: one store serves one partner.
+    #[cfg(feature = "axum")]
+    fn has_registration(&self) -> bool {
+        !self
+            .registered
+            .read()
+            .expect("lock not poisoned")
+            .is_empty()
+    }
+
+    /// Register the first party under a freshly issued Token C. Checked and
+    /// inserted under one lock, so two `POST`s cannot both succeed.
+    #[cfg(feature = "axum")]
+    fn register_issued(
+        &self,
+        token_c: &str,
+        credentials: Credentials2111,
+        endpoints: Option<Vec<Endpoint2111>>,
+    ) -> Result<(), ServerError> {
+        let mut map = self.registered.write().expect("lock not poisoned");
+        if !map.is_empty() {
+            return Err(ServerError::AlreadyRegistered);
+        }
+        map.insert(
+            token_c.to_owned(),
+            RegisteredParty2111 {
+                credentials,
+                endpoints,
+            },
+        );
+        Ok(())
+    }
+
+    /// Move a registration from the Token C `old` to `new`, which ends `old`.
+    #[cfg(feature = "axum")]
+    fn rotate(
+        &self,
+        old: &str,
+        new: &str,
+        credentials: Credentials2111,
+        endpoints: Option<Vec<Endpoint2111>>,
+    ) -> Result<(), ServerError> {
+        let mut map = self.registered.write().expect("lock not poisoned");
+        if map.remove(old).is_none() {
+            return Err(ServerError::NotRegistered);
+        }
+        map.insert(
+            new.to_owned(),
+            RegisteredParty2111 {
+                credentials,
+                endpoints,
+            },
+        );
+        Ok(())
+    }
+
     /// Return the role-less endpoint catalogue stored for a registered party.
     ///
     /// Returns `None` when the token is unknown or when the party registered
@@ -1054,7 +1216,9 @@ pub struct Registered230Party {
 /// target forks. Thread-safe via interior mutability (`RwLock`); wrap in `Arc`
 /// to share across the handlers of [`http::credentials_2_3_0_router`].
 pub struct Credentials230Config {
-    /// The credentials this server returns on every successful request.
+    /// What this server answers with: its URL and roles. The `token` field is
+    /// ignored, because the handshake issues a new Token C at every
+    /// registration and update.
     pub own_credentials: Credentials230,
     /// Issued, unused Token A values.
     token_a: std::sync::RwLock<std::collections::HashSet<String>>,
@@ -1214,6 +1378,76 @@ impl Credentials230Config {
         }
         map.insert(
             token.to_owned(),
+            Registered230Party {
+                credentials,
+                endpoints,
+            },
+        );
+        Ok(())
+    }
+
+    /// The registrations in the store: each Token C with the party that holds
+    /// it. The handshake issues the token, and the store is in memory, so
+    /// persist these and restore them with [`Self::register_with_endpoints`]
+    /// to survive a restart.
+    #[must_use]
+    pub fn registrations(&self) -> Vec<(String, Registered230Party)> {
+        self.registered
+            .read()
+            .expect("lock not poisoned")
+            .iter()
+            .map(|(token, party)| (token.clone(), party.clone()))
+            .collect()
+    }
+
+    /// `true` while a party is registered: one store serves one partner.
+    #[cfg(feature = "axum")]
+    fn has_registration(&self) -> bool {
+        !self
+            .registered
+            .read()
+            .expect("lock not poisoned")
+            .is_empty()
+    }
+
+    /// Register the first party under a freshly issued Token C. Checked and
+    /// inserted under one lock, so two `POST`s cannot both succeed.
+    #[cfg(feature = "axum")]
+    fn register_issued(
+        &self,
+        token_c: &str,
+        credentials: Credentials230,
+        endpoints: Option<Vec<Endpoint>>,
+    ) -> Result<(), ServerError> {
+        let mut map = self.registered.write().expect("lock not poisoned");
+        if !map.is_empty() {
+            return Err(ServerError::AlreadyRegistered);
+        }
+        map.insert(
+            token_c.to_owned(),
+            Registered230Party {
+                credentials,
+                endpoints,
+            },
+        );
+        Ok(())
+    }
+
+    /// Move a registration from the Token C `old` to `new`, which ends `old`.
+    #[cfg(feature = "axum")]
+    fn rotate(
+        &self,
+        old: &str,
+        new: &str,
+        credentials: Credentials230,
+        endpoints: Option<Vec<Endpoint>>,
+    ) -> Result<(), ServerError> {
+        let mut map = self.registered.write().expect("lock not poisoned");
+        if map.remove(old).is_none() {
+            return Err(ServerError::NotRegistered);
+        }
+        map.insert(
+            new.to_owned(),
             Registered230Party {
                 credentials,
                 endpoints,
@@ -7082,15 +7316,28 @@ pub mod http {
     }
 
     /// The handlers put the new `offset` and `limit` into the `rel="next"`
-    /// link. This keeps the path the client asked for (a host may nest the
-    /// router under a prefix) and the request's filters, which the
-    /// specification requires in the link (`transport_and_format.asciidoc`,
-    /// Pagination). The result is a relative reference (RFC 8288).
+    /// link. This adds the request's filters, which the specification requires
+    /// in the link (`transport_and_format.asciidoc`, Pagination), and makes it
+    /// a query-only reference: resolved against the URL the client used, it
+    /// keeps the path even behind a proxy or a nested router (RFC 3986 §5).
     async fn complete_next_link(
-        axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
         request: axum::extract::Request,
         next: axum::middleware::Next,
     ) -> Response {
+        let filters: Vec<String> = request
+            .uri()
+            .query()
+            .unwrap_or_default()
+            .split('&')
+            .filter(|param| {
+                let name = param.split('=').next().unwrap_or_default();
+                // `<` and `>` would break the header's own syntax.
+                !param.is_empty()
+                    && !matches!(name, "offset" | "limit")
+                    && !param.contains(['<', '>'])
+            })
+            .map(str::to_owned)
+            .collect();
         let mut response = next.run(request).await;
         let link = response
             .headers()
@@ -7100,13 +7347,10 @@ pub mod http {
         let Some((_, page)) = link.as_deref().and_then(|link| link.split_once('?')) else {
             return response;
         };
-        let filters = uri.query().unwrap_or_default().split('&').filter(|param| {
-            let name = param.split('=').next().unwrap_or_default();
-            // `<` and `>` would break the header's own syntax.
-            !param.is_empty() && !matches!(name, "offset" | "limit") && !param.contains(['<', '>'])
-        });
-        let query = filters.chain(page.split('&')).collect::<Vec<_>>().join("&");
-        if let Ok(value) = format!("<{}?{query}>; rel=\"next\"", uri.path()).parse() {
+        let mut params: Vec<&str> = filters.iter().map(String::as_str).collect();
+        params.extend(page.split('&'));
+        let value = format!("<?{}>; rel=\"next\"", params.join("&"));
+        if let Ok(value) = value.parse() {
             response
                 .headers_mut()
                 .insert(axum::http::header::LINK, value);
@@ -7247,6 +7491,18 @@ pub mod http {
             .with_state(config)
     }
 
+    /// A new Token C: 256 random bits as 64 hexadecimal characters, the most the
+    /// specification allows for a token. `None` if the system has no randomness.
+    fn new_token_c() -> Option<String> {
+        use std::fmt::Write as _;
+        let mut bytes = [0_u8; 32];
+        getrandom::fill(&mut bytes).ok()?;
+        Some(bytes.iter().fold(String::new(), |mut token, byte| {
+            let _ = write!(token, "{byte:02x}");
+            token
+        }))
+    }
+
     /// The token of a Credentials request: the form `known` recognises, else the
     /// first one. `None` without a usable `Authorization` header.
     fn bearer(headers: &HeaderMap, known: impl Fn(&str) -> bool) -> Option<String> {
@@ -7310,7 +7566,12 @@ pub mod http {
         if !cfg.is_registered(token.as_str()) {
             return credentials_unauthorized();
         }
-        Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response()
+        Json(OcpiResponse::success({
+            let mut own = cfg.own_credentials.clone();
+            own.token = token;
+            own
+        }))
+        .into_response()
     }
 
     async fn credentials_post(
@@ -7331,13 +7592,7 @@ pub mod http {
         if !cfg.is_token_a(&token) {
             return credentials_unauthorized();
         }
-        // The registry is keyed by the issued Token C (`own_credentials.token`):
-        // per spec §Registration the Sender switches to Token C for every
-        // subsequent request, so that — not the bootstrap Token A bearer — is
-        // what must authenticate afterwards. Reject re-registration (the Sender
-        // should PUT to rotate) before running the potentially expensive
-        // fetch-back.
-        if cfg.is_registered(cfg.own_credentials.token.as_str()) {
+        if cfg.has_registration() {
             return credentials_method_not_allowed("already registered");
         }
         // Spec §POST: the receiver fetches the sender's endpoints for the
@@ -7347,12 +7602,18 @@ pub mod http {
             Ok(endpoints) => endpoints,
             Err(_) => return credentials_unable_to_use_client(),
         };
-        // Register under the issued Token C, not the bootstrap Token A bearer.
-        match cfg.register_with_endpoints(cfg.own_credentials.token.as_str(), body, endpoints) {
+        // "The server must generate a new credentials token" (credentials.asciidoc,
+        // POST): a Token C is never reused, so a revoked one stays revoked.
+        let Some(token_c) = new_token_c() else {
+            return credentials_server_error();
+        };
+        match cfg.register_issued(&token_c, body, endpoints) {
             Ok(()) => {
                 // Token A is single use.
                 cfg.revoke_token_a(&token);
-                Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response()
+                let mut own = cfg.own_credentials.clone();
+                own.token = token_c;
+                Json(OcpiResponse::success(own)).into_response()
             }
             Err(ServerError::AlreadyRegistered) => {
                 credentials_method_not_allowed("already registered")
@@ -7380,10 +7641,16 @@ pub mod http {
             Ok(endpoints) => endpoints,
             Err(_) => return credentials_unable_to_use_client(),
         };
-        // The registration is keyed by Token C (`own_credentials.token`); update
-        // under that same key rather than the bearer.
-        match cfg.update_with_endpoints(cfg.own_credentials.token.as_str(), body, endpoints) {
-            Ok(()) => Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response(),
+        // PUT also gets a new Token C; the one presented stops working.
+        let Some(token_c) = new_token_c() else {
+            return credentials_server_error();
+        };
+        match cfg.rotate(&token, &token_c, body, endpoints) {
+            Ok(()) => {
+                let mut own = cfg.own_credentials.clone();
+                own.token = token_c;
+                Json(OcpiResponse::success(own)).into_response()
+            }
             Err(ServerError::NotRegistered) => credentials_method_not_allowed("not registered"),
             Err(_) => credentials_server_error(),
         }
@@ -7477,7 +7744,12 @@ pub mod http {
         if !cfg.is_registered(token.as_str()) {
             return credentials_2_1_1_unauthorized();
         }
-        Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response()
+        Json(OcpiResponse::success({
+            let mut own = cfg.own_credentials.clone();
+            own.token = token;
+            own
+        }))
+        .into_response()
     }
 
     async fn credentials_2_1_1_post(
@@ -7498,11 +7770,7 @@ pub mod http {
         if !cfg.is_token_a(&token) {
             return credentials_2_1_1_unauthorized();
         }
-        // The registry is keyed by the issued Token C (`own_credentials.token`):
-        // the Sender switches to Token C for every subsequent request, so that —
-        // not the bootstrap Token A bearer — is what must authenticate
-        // afterwards. Reject re-registration (the Sender should PUT to rotate).
-        if cfg.is_registered(cfg.own_credentials.token.as_str()) {
+        if cfg.has_registration() {
             return credentials_2_1_1_method_not_allowed("already registered");
         }
         // 2.1.1 §Registration: the receiver fetches the sender's role-less
@@ -7512,11 +7780,18 @@ pub mod http {
             Ok(endpoints) => endpoints,
             Err(_) => return credentials_2_1_1_unable_to_use_client(),
         };
-        match cfg.register_with_endpoints(cfg.own_credentials.token.as_str(), body, endpoints) {
+        // "The server must generate a new credentials token" (credentials.asciidoc,
+        // POST): a Token C is never reused, so a revoked one stays revoked.
+        let Some(token_c) = new_token_c() else {
+            return credentials_2_1_1_server_error();
+        };
+        match cfg.register_issued(&token_c, body, endpoints) {
             Ok(()) => {
                 // Token A is single use.
                 cfg.revoke_token_a(&token);
-                Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response()
+                let mut own = cfg.own_credentials.clone();
+                own.token = token_c;
+                Json(OcpiResponse::success(own)).into_response()
             }
             Err(ServerError::AlreadyRegistered) => {
                 credentials_2_1_1_method_not_allowed("already registered")
@@ -7543,10 +7818,16 @@ pub mod http {
             Ok(endpoints) => endpoints,
             Err(_) => return credentials_2_1_1_unable_to_use_client(),
         };
-        // The registration is keyed by Token C (`own_credentials.token`); update
-        // under that same key rather than the bearer.
-        match cfg.update_with_endpoints(cfg.own_credentials.token.as_str(), body, endpoints) {
-            Ok(()) => Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response(),
+        // PUT also gets a new Token C; the one presented stops working.
+        let Some(token_c) = new_token_c() else {
+            return credentials_2_1_1_server_error();
+        };
+        match cfg.rotate(&token, &token_c, body, endpoints) {
+            Ok(()) => {
+                let mut own = cfg.own_credentials.clone();
+                own.token = token_c;
+                Json(OcpiResponse::success(own)).into_response()
+            }
             Err(ServerError::NotRegistered) => {
                 credentials_2_1_1_method_not_allowed("not registered")
             }
@@ -7647,7 +7928,12 @@ pub mod http {
         if !cfg.is_registered(token.as_str()) {
             return credentials_2_3_0_unauthorized();
         }
-        Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response()
+        Json(OcpiResponse::success({
+            let mut own = cfg.own_credentials.clone();
+            own.token = token;
+            own
+        }))
+        .into_response()
     }
 
     async fn credentials_2_3_0_post(
@@ -7668,11 +7954,7 @@ pub mod http {
         if !cfg.is_token_a(&token) {
             return credentials_2_3_0_unauthorized();
         }
-        // Keyed by the issued Token C (`own_credentials.token`): the Sender
-        // switches to Token C for every subsequent request, so that — not the
-        // bootstrap Token A bearer — must authenticate afterwards. Reject
-        // re-registration (the Sender should PUT to rotate) before the fetch-back.
-        if cfg.is_registered(cfg.own_credentials.token.as_str()) {
+        if cfg.has_registration() {
             return credentials_2_3_0_method_not_allowed("already registered");
         }
         // §POST: the receiver fetches the sender's endpoints for the registered
@@ -7682,11 +7964,18 @@ pub mod http {
             Ok(endpoints) => endpoints,
             Err(_) => return credentials_2_3_0_unable_to_use_client(),
         };
-        match cfg.register_with_endpoints(cfg.own_credentials.token.as_str(), body, endpoints) {
+        // "The server must generate a new credentials token" (credentials.asciidoc,
+        // POST): a Token C is never reused, so a revoked one stays revoked.
+        let Some(token_c) = new_token_c() else {
+            return credentials_2_3_0_server_error();
+        };
+        match cfg.register_issued(&token_c, body, endpoints) {
             Ok(()) => {
                 // Token A is single use.
                 cfg.revoke_token_a(&token);
-                Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response()
+                let mut own = cfg.own_credentials.clone();
+                own.token = token_c;
+                Json(OcpiResponse::success(own)).into_response()
             }
             Err(ServerError::AlreadyRegistered) => {
                 credentials_2_3_0_method_not_allowed("already registered")
@@ -7713,8 +8002,16 @@ pub mod http {
             Ok(endpoints) => endpoints,
             Err(_) => return credentials_2_3_0_unable_to_use_client(),
         };
-        match cfg.update_with_endpoints(cfg.own_credentials.token.as_str(), body, endpoints) {
-            Ok(()) => Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response(),
+        // PUT also gets a new Token C; the one presented stops working.
+        let Some(token_c) = new_token_c() else {
+            return credentials_2_3_0_server_error();
+        };
+        match cfg.rotate(&token, &token_c, body, endpoints) {
+            Ok(()) => {
+                let mut own = cfg.own_credentials.clone();
+                own.token = token_c;
+                Json(OcpiResponse::success(own)).into_response()
+            }
             Err(ServerError::NotRegistered) => {
                 credentials_2_3_0_method_not_allowed("not registered")
             }
@@ -11900,6 +12197,7 @@ pub mod http {
     #[cfg(test)]
     mod credentials_tests {
         use super::*;
+        use crate::HasRegistration;
         use ocpi_types::{
             common::{BusinessDetails, CiString2, CiString3, Role},
             v2_2_1::CredentialsRole,
@@ -11939,6 +12237,11 @@ pub mod http {
             Arc::new(store)
         }
 
+        /// The Token C the store issued, or a bearer nobody holds.
+        fn token_c<C: HasRegistration>(cfg: &C) -> String {
+            cfg.token_c().unwrap_or_else(|| "not-registered".to_owned())
+        }
+
         #[tokio::test]
         async fn post_registers_under_token_c_and_burns_token_a() {
             let cfg = config();
@@ -11946,7 +12249,7 @@ pub mod http {
                 credentials_post(State(cfg.clone()), auth("TOKEN_A"), Json(creds("TOKEN_B"))).await;
             assert_eq!(resp.status(), StatusCode::OK);
             // Registration is keyed by the issued Token C, not the bearer.
-            assert!(cfg.is_registered("TOKEN_C"));
+            assert!(cfg.is_registered(&token_c(&cfg)));
             // The bootstrap Token A is burned; the sender's Token B is the
             // receiver→sender direction and never authenticates the receiver.
             assert!(!cfg.is_registered("TOKEN_A"));
@@ -11959,7 +12262,7 @@ pub mod http {
             credentials_post(State(cfg.clone()), auth("TOKEN_A"), Json(creds("TOKEN_B"))).await;
 
             // Token C → 200.
-            let ok = credentials_get(State(cfg.clone()), auth("TOKEN_C")).await;
+            let ok = credentials_get(State(cfg.clone()), auth(&token_c(&cfg))).await;
             assert_eq!(ok.status(), StatusCode::OK);
 
             // Burned Token A → 401.
@@ -11970,7 +12273,7 @@ pub mod http {
         #[tokio::test]
         async fn get_before_registration_is_401() {
             let cfg = config();
-            let resp = credentials_get(State(cfg.clone()), auth("TOKEN_C")).await;
+            let resp = credentials_get(State(cfg.clone()), auth(&token_c(&cfg))).await;
             assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
         }
 
@@ -11987,7 +12290,7 @@ pub mod http {
             )
             .await;
             assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
-            assert!(cfg.is_registered("TOKEN_C"));
+            assert!(cfg.is_registered(&token_c(&cfg)));
         }
 
         #[tokio::test]
@@ -11999,12 +12302,12 @@ pub mod http {
             // credentials and stays registered under Token C.
             let rotated = credentials_put(
                 State(cfg.clone()),
-                auth("TOKEN_C"),
+                auth(&token_c(&cfg)),
                 Json(creds("TOKEN_B_NEW")),
             )
             .await;
             assert_eq!(rotated.status(), StatusCode::OK);
-            assert!(cfg.is_registered("TOKEN_C"));
+            assert!(cfg.is_registered(&token_c(&cfg)));
 
             // PUT presenting the burned Token A is rejected as not registered.
             let stale = credentials_put(
@@ -12020,9 +12323,9 @@ pub mod http {
         async fn delete_with_token_c_unregisters() {
             let cfg = config();
             credentials_post(State(cfg.clone()), auth("TOKEN_A"), Json(creds("TOKEN_B"))).await;
-            let resp = credentials_delete(State(cfg.clone()), auth("TOKEN_C")).await;
+            let resp = credentials_delete(State(cfg.clone()), auth(&token_c(&cfg))).await;
             assert_eq!(resp.status(), StatusCode::OK);
-            assert!(!cfg.is_registered("TOKEN_C"));
+            assert!(cfg.registrations().is_empty());
         }
     }
 
@@ -12034,6 +12337,7 @@ pub mod http {
     #[cfg(test)]
     mod credentials_2_1_1_tests {
         use super::*;
+        use crate::HasRegistration;
         use crate::{
             Endpoint2111, FetchError, FetchFuture, LegacyVersionDetails, LegacyVersionFetcher,
         };
@@ -12071,6 +12375,11 @@ pub mod http {
             Arc::new(store)
         }
 
+        /// The Token C the store issued, or a bearer nobody holds.
+        fn token_c<C: HasRegistration>(cfg: &C) -> String {
+            cfg.token_c().unwrap_or_else(|| "not-registered".to_owned())
+        }
+
         #[tokio::test]
         async fn post_registers_under_token_c_and_burns_token_a() {
             let cfg = config();
@@ -12078,7 +12387,7 @@ pub mod http {
                 credentials_2_1_1_post(State(cfg.clone()), auth("TOKEN_A"), Json(creds("TOKEN_B")))
                     .await;
             assert_eq!(resp.status(), StatusCode::OK);
-            assert!(cfg.is_registered("TOKEN_C"));
+            assert!(cfg.is_registered(&token_c(&cfg)));
             assert!(!cfg.is_registered("TOKEN_A"));
             assert!(!cfg.is_registered("TOKEN_B"));
         }
@@ -12089,7 +12398,7 @@ pub mod http {
             credentials_2_1_1_post(State(cfg.clone()), auth("TOKEN_A"), Json(creds("TOKEN_B")))
                 .await;
 
-            let ok = credentials_2_1_1_get(State(cfg.clone()), auth("TOKEN_C")).await;
+            let ok = credentials_2_1_1_get(State(cfg.clone()), auth(&token_c(&cfg))).await;
             assert_eq!(ok.status(), StatusCode::OK);
 
             let unauth = credentials_2_1_1_get(State(cfg.clone()), auth("TOKEN_A")).await;
@@ -12099,7 +12408,7 @@ pub mod http {
         #[tokio::test]
         async fn get_before_registration_is_401() {
             let cfg = config();
-            let resp = credentials_2_1_1_get(State(cfg.clone()), auth("TOKEN_C")).await;
+            let resp = credentials_2_1_1_get(State(cfg.clone()), auth(&token_c(&cfg))).await;
             assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
         }
 
@@ -12115,7 +12424,7 @@ pub mod http {
             )
             .await;
             assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
-            assert!(cfg.is_registered("TOKEN_C"));
+            assert!(cfg.is_registered(&token_c(&cfg)));
         }
 
         #[tokio::test]
@@ -12126,12 +12435,12 @@ pub mod http {
 
             let rotated = credentials_2_1_1_put(
                 State(cfg.clone()),
-                auth("TOKEN_C"),
+                auth(&token_c(&cfg)),
                 Json(creds("TOKEN_B_NEW")),
             )
             .await;
             assert_eq!(rotated.status(), StatusCode::OK);
-            assert!(cfg.is_registered("TOKEN_C"));
+            assert!(cfg.is_registered(&token_c(&cfg)));
 
             let stale = credentials_2_1_1_put(
                 State(cfg.clone()),
@@ -12147,17 +12456,20 @@ pub mod http {
             let cfg = config();
             credentials_2_1_1_post(State(cfg.clone()), auth("TOKEN_A"), Json(creds("TOKEN_B")))
                 .await;
-            let resp = credentials_2_1_1_delete(State(cfg.clone()), auth("TOKEN_C")).await;
+            let resp = credentials_2_1_1_delete(State(cfg.clone()), auth(&token_c(&cfg))).await;
             assert_eq!(resp.status(), StatusCode::OK);
-            assert!(!cfg.is_registered("TOKEN_C"));
+            assert!(cfg.registrations().is_empty());
         }
 
         #[tokio::test]
         async fn put_before_registration_is_405() {
             let cfg = config();
-            let resp =
-                credentials_2_1_1_put(State(cfg.clone()), auth("TOKEN_C"), Json(creds("TOKEN_B")))
-                    .await;
+            let resp = credentials_2_1_1_put(
+                State(cfg.clone()),
+                auth(&token_c(&cfg)),
+                Json(creds("TOKEN_B")),
+            )
+            .await;
             assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
         }
 
@@ -12231,7 +12543,7 @@ pub mod http {
                     .await;
             assert_eq!(resp.status(), StatusCode::OK);
             let stored = cfg
-                .get_endpoints("TOKEN_C")
+                .get_endpoints(&token_c(&cfg))
                 .expect("fetch-back stores endpoints under Token C");
             assert_eq!(stored.len(), 1);
             assert_eq!(stored[0].identifier, ModuleID::Locations);
@@ -12251,7 +12563,7 @@ pub mod http {
             let env: OcpiResponse<Credentials2111> = serde_json::from_slice(&body).unwrap();
             assert_eq!(env.status_code, OcpiStatusCode::UnableToUseClientApi);
             assert!(
-                !cfg.is_registered("TOKEN_C"),
+                cfg.registrations().is_empty(),
                 "a failed fetch-back must not register the party"
             );
         }
@@ -12261,9 +12573,9 @@ pub mod http {
             let cfg = config(); // built with `new` — no fetcher
             credentials_2_1_1_post(State(cfg.clone()), auth("TOKEN_A"), Json(creds("TOKEN_B")))
                 .await;
-            assert!(cfg.is_registered("TOKEN_C"));
+            assert!(cfg.is_registered(&token_c(&cfg)));
             assert!(
-                cfg.get_endpoints("TOKEN_C").is_none(),
+                cfg.get_endpoints(&token_c(&cfg)).is_none(),
                 "no fetcher → no stored catalogue (the #112 path)"
             );
         }

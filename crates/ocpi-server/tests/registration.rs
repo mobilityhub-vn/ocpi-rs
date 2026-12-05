@@ -85,6 +85,25 @@ async fn call(
         .as_u16()
 }
 
+/// Like [`call`], for a `POST` or `PUT` that must succeed: the Token C issued.
+async fn issued(router: &Router, method: Method, bearer: &str, body: &Value) -> String {
+    let request = Request::builder()
+        .method(method)
+        .uri("/credentials")
+        .header(header::AUTHORIZATION, format!("Token {bearer}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("request");
+    let response = router.clone().oneshot(request).await.expect("infallible");
+    assert_eq!(response.status().as_u16(), 200);
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .expect("body");
+    let envelope: Value = serde_json::from_slice(&bytes).expect("envelope");
+    let token = envelope["data"]["token"].as_str().expect("Token C");
+    token.to_owned()
+}
+
 #[tokio::test]
 async fn a_stranger_cannot_register_and_gets_no_token_c() {
     for (version, router, issue, module_auth) in peers() {
@@ -124,33 +143,60 @@ async fn an_issued_token_a_registers_once() {
         let status = call(&modules, Method::GET, "/sessions", TOKEN_A, None).await;
         assert_eq!(status, 401, "{version}: Token A on a module");
 
-        let status = call(&router, Method::POST, "/credentials", TOKEN_A, Some(&body)).await;
-        assert_eq!(status, 200, "{version}");
-        let status = call(&modules, Method::GET, "/sessions", TOKEN_C, None).await;
+        let token_c = issued(&router, Method::POST, TOKEN_A, &body).await;
+        // A fresh random token, within the specification's 64 characters; not
+        // the one in the server's own credentials.
+        assert_eq!(token_c.len(), 64, "{version}");
+        assert_ne!(token_c, TOKEN_C, "{version}");
+        let status = call(&modules, Method::GET, "/sessions", &token_c, None).await;
         assert_eq!(status, 200, "{version}: Token C");
 
         // Token C posting again must use PUT.
-        let status = call(&router, Method::POST, "/credentials", TOKEN_C, Some(&body)).await;
+        let status = call(&router, Method::POST, "/credentials", &token_c, Some(&body)).await;
         assert_eq!(status, 405, "{version}");
 
         // The raw token works on the credentials router too (2.1.1, 2.2 peers).
-        let status = call(&router, Method::GET, "/credentials", TOKEN_C, None).await;
+        let status = call(&router, Method::GET, "/credentials", &token_c, None).await;
         assert_eq!(status, 200, "{version}");
 
-        // After DELETE the spent Token A does not register again; a new one does.
-        let status = call(&router, Method::DELETE, "/credentials", TOKEN_C, None).await;
+        // After DELETE the spent Token A does not register again.
+        let status = call(&router, Method::DELETE, "/credentials", &token_c, None).await;
         assert_eq!(status, 200, "{version}");
         let status = call(&router, Method::POST, "/credentials", TOKEN_A, Some(&body)).await;
         assert_eq!(status, 401, "{version}: spent Token A");
+    }
+}
+
+/// A Token C that was revoked, by `DELETE` or by `PUT`, never works again.
+#[tokio::test]
+async fn a_revoked_token_c_stays_revoked() {
+    for (version, router, issue, module_auth) in peers() {
+        let modules = sessions_router(Arc::default(), module_auth);
+        let body = party(version, "peer-token-b");
+
+        issue(TOKEN_A);
+        let first = issued(&router, Method::POST, TOKEN_A, &body).await;
+        let status = call(&router, Method::DELETE, "/credentials", &first, None).await;
+        assert_eq!(status, 200, "{version}");
+
+        // The next partner registers with the same store.
         issue("token-a-next");
-        let status = call(
-            &router,
-            Method::POST,
-            "/credentials",
-            "token-a-next",
-            Some(&body),
-        )
-        .await;
+        let second = issued(&router, Method::POST, "token-a-next", &body).await;
+        assert_ne!(first, second, "{version}");
+        let status = call(&modules, Method::GET, "/sessions", &first, None).await;
+        assert_eq!(status, 401, "{version}: the previous partner");
+        let status = call(&router, Method::PUT, "/credentials", &first, Some(&body)).await;
+        assert_eq!(
+            status, 405,
+            "{version}: the previous partner cannot overwrite"
+        );
+
+        // PUT rotates: the token presented stops working.
+        let third = issued(&router, Method::PUT, &second, &body).await;
+        assert_ne!(second, third, "{version}");
+        let status = call(&modules, Method::GET, "/sessions", &second, None).await;
+        assert_eq!(status, 401, "{version}: rotated away");
+        let status = call(&modules, Method::GET, "/sessions", &third, None).await;
         assert_eq!(status, 200, "{version}");
     }
 }
@@ -238,18 +284,16 @@ async fn one_application_serves_the_whole_handshake() {
     ))
     .merge(tariffs_router(Arc::default(), Auth::verifier(store)));
 
-    let body = party("2.2.1", "peer-token-b");
-    for (method, path, bearer, expected) in [
-        (Method::GET, "/versions", TOKEN_A, 200),
-        (Method::GET, "/sessions", TOKEN_A, 401),
-        (Method::GET, "/tariffs", TOKEN_A, 401),
-        (Method::POST, "/credentials", TOKEN_A, 200),
-        (Method::GET, "/versions", TOKEN_C, 200),
-        (Method::GET, "/sessions", TOKEN_C, 200),
-        (Method::GET, "/tariffs", "anything", 401),
-    ] {
-        let sent = (method == Method::POST).then_some(&body);
-        let status = call(&app, method.clone(), path, bearer, sent).await;
-        assert_eq!(status, expected, "{method} {path} {bearer}");
+    for (path, expected) in [("/versions", 200), ("/sessions", 401), ("/tariffs", 401)] {
+        let status = call(&app, Method::GET, path, TOKEN_A, None).await;
+        assert_eq!(status, expected, "{path} with Token A");
     }
+    let body = party("2.2.1", "peer-token-b");
+    let token_c = issued(&app, Method::POST, TOKEN_A, &body).await;
+    for path in ["/versions", "/sessions", "/tariffs"] {
+        let status = call(&app, Method::GET, path, &token_c, None).await;
+        assert_eq!(status, 200, "{path} with Token C");
+    }
+    let status = call(&app, Method::GET, "/tariffs", "anything", None).await;
+    assert_eq!(status, 401);
 }

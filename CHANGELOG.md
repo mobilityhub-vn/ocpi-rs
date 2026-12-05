@@ -35,6 +35,8 @@ For anyone who used the repository before this release (it had no tags):
 - **A credentials router registers only a Token A issued with `issue_token_a`.** Without that call
   every `POST /credentials` is refused.
 - The credentials routers accept the token as sent as well as Base64-encoded.
+- **The credentials routers issue a new random Token C** on every `POST` and `PUT`, as the
+  specification requires; the token in your own credentials is ignored. `registrations()` lists them.
 - `Debug` of credentials, tokens and the client prints `***` in place of the token.
 - **Money and tax rates are `rust_decimal::Decimal`**, not `f64`. The JSON is unchanged.
 - **The 2.3.0 open enum fields are `OpenEnum<T>`**, and `v2_3_0::CdrLocation` is its own type.
@@ -52,8 +54,8 @@ For anyone who used the repository before this release (it had no tags):
 - `get_sessions` followed any `Link` entry, not only `rel="next"`; a missing `X-Total-Count` dropped the
   next link (#255).
 - A `/versions` list with a version this crate does not know no longer fails as a whole.
-- The server's next link keeps the request's filters and the prefix a router is nested under; the
-  client resolves a relative next link.
+- The server's next link keeps the request's filters and is a query-only reference, so it works under
+  a nested router or a path-rewriting proxy; the client resolves a relative next link.
 - An amount written with padding zeros or a large exponent could be read one unit off.
 
 ### Security
@@ -61,6 +63,8 @@ For anyone who used the repository before this release (it had no tags):
 - 27 of the 30 server routers accepted requests without checking `Authorization`.
 - `POST /credentials` accepted any bearer: anyone could register, receive Token C, and make the
   server request a URL of their choosing.
+- Token C was one fixed value per store: after a `DELETE`, the previous partner's token worked again
+  for the next registration.
 - `url` 2.5.9 (RUSTSEC-2026-0592) and `quinn-udp` 0.5.16 (RUSTSEC-2026-0538); `pin-project-lite`
   moved off a yanked version.
 - Known: `chrono` is marked unmaintained (RUSTSEC-2026-0543) and stays in the 1.x API.

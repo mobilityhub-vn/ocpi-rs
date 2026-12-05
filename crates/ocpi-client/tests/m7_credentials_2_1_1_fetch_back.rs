@@ -127,14 +127,17 @@ async fn m7_credentials_2_1_1_fetch_back_end_to_end() {
         .register_2_1_1(&credentials_url, &a_credentials)
         .await
         .expect("2.1.1 registration with fetch-back should succeed");
-    assert_eq!(exchanged, b_credentials, "B returns its own credentials");
-    assert_eq!(exchanged.token, TOKEN_C, "B hands back Token C");
+    assert_eq!(
+        exchanged.url, b_credentials.url,
+        "B returns its own credentials"
+    );
+    assert_ne!(exchanged.token, TOKEN_C, "B issues a fresh Token C");
 
     // The fetch-back ran: B stored A's role-less endpoint catalogue under the
     // issued Token C. This is the behaviour #115 adds over #112's no-fetch-back
     // path (which would leave `get_endpoints` returning `None`).
     let stored = cfg
-        .get_endpoints(TOKEN_C)
+        .get_endpoints(&exchanged.token)
         .expect("fetch-back must store A's endpoints under Token C");
     assert_eq!(stored.len(), 2, "A advertised two 2.1.1 endpoints");
     assert_eq!(stored[0].identifier, ModuleID::Locations);
@@ -146,17 +149,21 @@ async fn m7_credentials_2_1_1_fetch_back_end_to_end() {
     );
 
     // ── Step 2: PUT /credentials re-runs the fetch-back under Token C. ──────
-    let client_c = OcpiClient::new(url::Url::parse(&format!("{b_base}/")).unwrap(), TOKEN_C);
+    let client_c = OcpiClient::new(
+        url::Url::parse(&format!("{b_base}/")).unwrap(),
+        exchanged.token.clone(),
+    );
     let rotated_body = credentials(TOKEN_B, &format!("{a_base}/versions"), "MSP", "DE");
     let rotated = client_c
         .update_credentials_2_1_1(&credentials_url, &rotated_body)
         .await
         .expect("PUT /credentials with Token C should re-fetch and succeed");
-    assert_eq!(rotated, b_credentials);
+    assert_ne!(rotated.token, exchanged.token, "PUT issues a new Token C");
     assert!(
-        cfg.get_endpoints(TOKEN_C).is_some(),
+        cfg.get_endpoints(&rotated.token).is_some(),
         "PUT fetch-back re-stores the endpoint catalogue"
     );
+    assert!(!cfg.is_registered(&exchanged.token), "the old Token C ends");
 }
 
 #[tokio::test]
@@ -185,7 +192,7 @@ async fn m7_credentials_2_1_1_fetch_back_unreachable_party_is_3001() {
     );
     // Nothing was registered — the POST was rejected before storing.
     assert!(
-        !cfg.is_registered(TOKEN_C),
+        cfg.registrations().is_empty(),
         "a failed fetch-back must not register the party"
     );
 }

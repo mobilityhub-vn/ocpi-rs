@@ -87,10 +87,10 @@ async fn m7_credentials_2_1_1_handshake_end_to_end() {
         .expect("2.1.1 registration should succeed");
 
     assert_eq!(
-        exchanged, b_credentials,
-        "B returns its own flat credentials"
+        exchanged.url, b_credentials.url,
+        "B returns its own credentials"
     );
-    assert_eq!(exchanged.token, TOKEN_C, "B hands back Token C");
+    assert_ne!(exchanged.token, TOKEN_C, "B issues a fresh Token C");
     assert_ne!(
         exchanged.token, TOKEN_A,
         "exchanged token differs from Token A"
@@ -99,12 +99,15 @@ async fn m7_credentials_2_1_1_handshake_end_to_end() {
     assert_eq!(exchanged.country_code.as_str(), "NL");
 
     // ── Step 2: subsequent requests authenticate with Token C, not Token A. ──
-    let client_c = OcpiClient::new(url::Url::parse(&format!("{b_base}/")).unwrap(), TOKEN_C);
+    let client_c = OcpiClient::new(
+        url::Url::parse(&format!("{b_base}/")).unwrap(),
+        exchanged.token.clone(),
+    );
     let fetched = client_c
         .get_credentials_2_1_1(&credentials_url)
         .await
         .expect("GET /credentials with Token C should return 200");
-    assert_eq!(fetched, b_credentials, "GET echoes B's own credentials");
+    assert_eq!(fetched, exchanged, "GET echoes B's credentials and Token C");
 
     // The bootstrap Token A is burned: a GET presenting it must be rejected.
     let stale = client.get_credentials_2_1_1(&credentials_url).await;
@@ -124,7 +127,11 @@ async fn m7_credentials_2_1_1_handshake_end_to_end() {
         .update_credentials_2_1_1(&credentials_url, &rotated_body)
         .await
         .expect("PUT /credentials with Token C should return 200");
-    assert_eq!(rotated, b_credentials, "PUT echoes B's own credentials");
+    assert_ne!(rotated.token, exchanged.token, "PUT issues a new Token C");
+    let client_c = OcpiClient::new(
+        url::Url::parse(&format!("{b_base}/")).unwrap(),
+        rotated.token.clone(),
+    );
 
     // A second POST must be rejected — Token C is already registered (HTTP 405).
     let reregister = client

@@ -1,5 +1,5 @@
-//! The `rel="next"` link of a ready-made router keeps the path it was asked on
-//! and the request's filters.
+//! The `rel="next"` link of a ready-made router is a query-only reference that
+//! keeps the request's filters, so it resolves to the path the client used.
 #![cfg(feature = "axum")]
 
 use std::sync::Arc;
@@ -24,7 +24,7 @@ async fn send(app: &Router, method: Method, uri: &str, body: String) -> axum::re
 }
 
 #[tokio::test]
-async fn the_next_link_keeps_the_nesting_prefix_and_the_filters() {
+async fn the_next_link_keeps_the_filters_and_no_path() {
     let store = Arc::new(CdrsConfig::new("https://emsp.example/ocpi/2.2.1"));
     let app = Router::new().nest("/ocpi/2.2.1", cdrs_router(store, Auth::disabled()));
     for id in ["A", "B", "C"] {
@@ -40,7 +40,7 @@ async fn the_next_link_keeps_the_nesting_prefix_and_the_filters() {
     let link = response.headers()[header::LINK].to_str().expect("link");
     assert_eq!(
         link,
-        "</ocpi/2.2.1/cdrs?date_from=2000-01-01T00:00:00Z&date_to=2100-01-01T00:00:00Z\
+        "<?date_from=2000-01-01T00:00:00Z&date_to=2100-01-01T00:00:00Z\
          &offset=1&limit=1>; rel=\"next\""
     );
 

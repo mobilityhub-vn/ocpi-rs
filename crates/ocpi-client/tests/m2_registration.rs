@@ -175,8 +175,11 @@ async fn m2_registration_bootstrap_end_to_end() {
         .await
         .expect("registration should succeed after fetch-back");
 
-    assert_eq!(exchanged, b_credentials, "B returns its own credentials");
-    assert_eq!(exchanged.token, TOKEN_C, "B hands back Token C");
+    assert_eq!(
+        exchanged.url, b_credentials.url,
+        "B returns its own credentials"
+    );
+    assert_ne!(exchanged.token, TOKEN_C, "B issues a fresh Token C");
     assert_ne!(
         exchanged.token, TOKEN_A,
         "the exchanged token must differ from the bootstrap token A"
@@ -189,12 +192,15 @@ async fn m2_registration_bootstrap_end_to_end() {
     // be used". The eMSP models this by building a fresh client bearing Token C
     // (the token has no setter — it is fixed at construction, mirroring a real
     // client that re-derives its auth from the freshly exchanged credentials).
-    let client_c = OcpiClient::new(url::Url::parse(&format!("{b_base}/")).unwrap(), TOKEN_C);
+    let client_c = OcpiClient::new(
+        url::Url::parse(&format!("{b_base}/")).unwrap(),
+        exchanged.token.clone(),
+    );
     let fetched = client_c
         .get_credentials(&credentials_url)
         .await
         .expect("GET /credentials with Token C should return 200");
-    assert_eq!(fetched, b_credentials, "GET echoes B's own credentials");
+    assert_eq!(fetched, exchanged, "GET echoes B's credentials and Token C");
 
     // The bootstrap Token A is burned: a GET presenting it must be rejected.
     let stale = client.get_credentials(&credentials_url).await;

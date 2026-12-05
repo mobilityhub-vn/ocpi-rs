@@ -24,13 +24,14 @@ all-features = true
 [features]
 default = []
 # Enables the `http` module: ready-made axum routers for OCPI receiver endpoints.
-axum = ["dep:axum", "dep:subtle"]
+axum = ["dep:axum", "dep:getrandom", "dep:subtle"]
 
 [dependencies]
 mobilityhub-ocpi-types.workspace = true
 thiserror.workspace = true
 axum = { workspace = true, optional = true }
 subtle = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
 
 [dev-dependencies]
 # `dec!` literals in tests.

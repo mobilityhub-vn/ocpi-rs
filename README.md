@@ -65,8 +65,9 @@ front already authenticates.
 
 ### Registration
 
-A credentials store accepts a registration only from a Token A that you issued. One store is one
-partner: `own_credentials.token` is the Token C you give them.
+A credentials store accepts a registration only from a Token A that you issued. One store serves one
+partner. The handshake answers with a Token C it generates (256 random bits), and a new one on every
+`PUT`; the `token` field of `own_credentials` is ignored.
 
 ```rust,ignore
 use ocpi_server::http::{credentials_router, versions_router, Auth, HandshakeTokens};
@@ -80,7 +81,8 @@ let app = versions_router(versions, Auth::verifier(HandshakeTokens(store.clone()
 ```
 
 `HandshakeTokens` lets Token A read `/versions`; module routers given the store itself refuse it.
-A successful registration spends Token A. Use long random values for Token A and Token C.
+A successful registration spends Token A. Use a long random value for it. The stores are in memory:
+save `store.registrations()` and restore with `register_with_endpoints` to survive a restart.
 
 **A verifier tells who is calling, not what they may touch.** A caller with a valid token can name any
 `{country_code}/{party_id}` in a path. A server for more than one party has to check that itself.
@@ -125,8 +127,8 @@ Legend: ☐ planned · ◑ in progress · ☑ done
   database, write your own routes on the types and handler traits.
 - The server does not read the `OCPI-to-*` / `OCPI-from-*` routing headers (#253), so a Hub has to
   read them itself.
-- The server's `rel="next"` links are relative references; a client has to resolve them against the
-  page URL, as this one does.
+- The server's `rel="next"` links are relative (`<?offset=50&limit=50>`); a client has to resolve
+  them against the page URL (RFC 3986), as this one does.
 - Unknown JSON fields are ignored, not preserved: relaying an object drops a partner's extensions (#271).
 - In 2.3.0, `TokenType`, `CommandType`, `ImageCategory` and `EnvironmentalImpactCategory` stay closed.
 - Timestamps use `chrono`, which is marked unmaintained (RUSTSEC-2026-0543). It is part of the 1.x
