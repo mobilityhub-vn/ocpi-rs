@@ -24,6 +24,7 @@
 //!
 //! Spec: OCPI 2.2 — *CDRs* module (§8), `specs/ocpi/2.2/mod_cdrs.asciidoc`.
 
+use rust_decimal::dec;
 use std::sync::Arc;
 
 use ocpi_client::{ClientError, OcpiClient};
@@ -144,7 +145,7 @@ async fn m7_cdrs_2_2_post_get_list_round_trip() {
     // The 2.2 location has a required `postal_code`.
     assert_eq!(cdr.cdr_location.id.as_str(), "LOC1");
     assert_eq!(cdr.cdr_location.postal_code, "9000");
-    assert_eq!(cdr.total_cost.excl_vat, 4.00);
+    assert_eq!(cdr.total_cost.excl_vat, dec!(4.00));
     assert_eq!(cdr.currency, "EUR");
 
     // ── POST a new CDR → 201 + Location header pointing at the stored CDR. ──

@@ -27,6 +27,7 @@
 //! listed prices are inclusive of tax or not.
 
 use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{CiString2, CiString3, CiString36, DisplayText, EnergyMix, Url};
@@ -67,10 +68,12 @@ pub enum TaxIncluded {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PriceLimit {
     /// Maximum or minimum cost excluding taxes.
-    pub before_taxes: f64,
+    #[serde(with = "crate::decimal")]
+    pub before_taxes: Decimal,
     /// Maximum or minimum cost including taxes.
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub after_taxes: Option<f64>,
+    #[serde(with = "crate::decimal::option")]
+    pub after_taxes: Option<Decimal>,
 }
 
 /// An OCPI **2.3.0** Tariff object — the 2.2.1 pricing scheme plus North-American
@@ -114,7 +117,8 @@ pub struct Tariff {
     /// Amount a Payment Terminal Provider should preauthorize when handling card
     /// payment for a session with this tariff.
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub preauthorize_amount: Option<f64>,
+    #[serde(with = "crate::decimal::option")]
+    pub preauthorize_amount: Option<Decimal>,
     /// List of tariff elements.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub elements: Vec<TariffElement>,
@@ -136,6 +140,7 @@ pub struct Tariff {
 #[cfg(test)]
 mod tests {
     use super::{PriceLimit, Tariff, TaxIncluded};
+    use rust_decimal::dec;
 
     #[test]
     fn tax_included_round_trips_spec_wire_values() {
@@ -153,7 +158,7 @@ mod tests {
     #[test]
     fn price_limit_omits_absent_after_taxes() {
         let pl = PriceLimit {
-            before_taxes: 10.0,
+            before_taxes: dec!(10.0),
             after_taxes: None,
         };
         let json = serde_json::to_string(&pl).unwrap();
@@ -166,8 +171,8 @@ mod tests {
     fn price_limit_carries_both_bounds() {
         let json = r#"{"before_taxes":0.5,"after_taxes":0.55}"#;
         let pl: PriceLimit = serde_json::from_str(json).unwrap();
-        assert_eq!(pl.before_taxes, 0.5);
-        assert_eq!(pl.after_taxes, Some(0.55));
+        assert_eq!(pl.before_taxes, dec!(0.5));
+        assert_eq!(pl.after_taxes, Some(dec!(0.55)));
         let back: PriceLimit = serde_json::from_str(&serde_json::to_string(&pl).unwrap()).unwrap();
         assert_eq!(back, pl);
     }
@@ -196,7 +201,7 @@ mod tests {
         let tariff: Tariff = serde_json::from_str(json).unwrap();
         assert_eq!(tariff.tax_included, TaxIncluded::No);
         assert_eq!(tariff.currency, "CAD");
-        assert_eq!(tariff.elements[0].price_components[0].price, 2.0);
+        assert_eq!(tariff.elements[0].price_components[0].price, dec!(2.0));
         // Tax not known beforehand → no per-component VAT.
         assert!(tariff.elements[0].price_components[0].vat.is_none());
         let back: Tariff = serde_json::from_str(&serde_json::to_string(&tariff).unwrap()).unwrap();
@@ -249,11 +254,14 @@ mod tests {
             "last_updated": "2026-07-11T09:00:00Z"
         }"#;
         let tariff: Tariff = serde_json::from_str(json).unwrap();
-        assert_eq!(tariff.min_price.as_ref().unwrap().before_taxes, 0.5);
-        assert_eq!(tariff.min_price.as_ref().unwrap().after_taxes, Some(0.55));
-        assert_eq!(tariff.max_price.as_ref().unwrap().before_taxes, 10.0);
+        assert_eq!(tariff.min_price.as_ref().unwrap().before_taxes, dec!(0.5));
+        assert_eq!(
+            tariff.min_price.as_ref().unwrap().after_taxes,
+            Some(dec!(0.55))
+        );
+        assert_eq!(tariff.max_price.as_ref().unwrap().before_taxes, dec!(10.0));
         assert_eq!(tariff.max_price.as_ref().unwrap().after_taxes, None);
-        assert_eq!(tariff.preauthorize_amount, Some(25.0));
+        assert_eq!(tariff.preauthorize_amount, Some(dec!(25.0)));
         let back: Tariff = serde_json::from_str(&serde_json::to_string(&tariff).unwrap()).unwrap();
         assert_eq!(back, tariff);
     }

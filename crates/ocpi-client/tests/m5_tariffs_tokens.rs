@@ -26,6 +26,7 @@
 //! `specs/ocpi/2.2.1/mod_tokens.asciidoc` — §Sender/§Receiver Interfaces and
 //! Tokens §Real-time authorization (`POST .../authorize`).
 
+use rust_decimal::dec;
 use std::sync::Arc;
 
 use ocpi_client::OcpiClient;
@@ -55,8 +56,8 @@ fn sample_tariff(id: &str, ts: DateTime<Utc>) -> Tariff {
         elements: vec![TariffElement {
             price_components: vec![PriceComponent {
                 component_type: TariffDimensionType::Energy,
-                price: 0.25,
-                vat: Some(21.0),
+                price: dec!(0.25),
+                vat: Some(dec!(21.0)),
                 step_size: 1,
             }],
             restrictions: None,
@@ -133,7 +134,7 @@ async fn m5_tariffs_get_list_put_delete_round_trip() {
         .expect("GET tariff by id should succeed");
     assert_eq!(got.id.as_str(), "TARIFF001");
     assert_eq!(got.currency, "EUR");
-    assert_eq!(got.elements[0].price_components[0].price, 0.25);
+    assert_eq!(got.elements[0].price_components[0].price, dec!(0.25));
 
     // GET list with limit=2 — first page yields 2, total is 3, and the server
     // advertises a next page via the Link header.

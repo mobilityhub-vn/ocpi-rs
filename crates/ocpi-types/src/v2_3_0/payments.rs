@@ -158,6 +158,7 @@ pub enum CaptureStatusCode {
 mod tests {
     use super::*;
     use crate::version::ModuleID;
+    use rust_decimal::dec;
 
     #[test]
     fn module_id_payments_serializes_as_payments() {
@@ -283,7 +284,7 @@ mod tests {
         }"#;
         let fac: FinancialAdviceConfirmation = serde_json::from_str(json).unwrap();
         assert_eq!(fac.capture_status_code, CaptureStatusCode::Success);
-        assert_eq!(fac.total_costs.incl_vat, Some(10.29));
+        assert_eq!(fac.total_costs.incl_vat, Some(dec!(10.29)));
         assert_eq!(fac.eft_data.len(), 2);
         assert!(fac.capture_status_message.is_none());
 

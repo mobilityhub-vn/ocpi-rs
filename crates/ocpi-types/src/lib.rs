@@ -45,6 +45,7 @@
 #![warn(missing_docs)]
 
 pub mod common;
+pub mod decimal;
 pub mod envelope;
 pub mod error;
 pub mod status;
@@ -85,5 +86,7 @@ pub use version::{Endpoint, InterfaceRole, ModuleID, Version, VersionDetails, Ve
 // Re-export common third-party types so downstream crates can use them
 // without declaring direct dependencies on these packages.
 pub use chrono::{self, DateTime, Utc};
+// The type of every money amount and tax rate (see [`decimal`]).
+pub use rust_decimal::{self, Decimal};
 pub use serde;
 pub use serde_json;

@@ -6,6 +6,7 @@
 //! Populated incrementally — see milestones **M2–M6** in the roadmap.
 
 use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
@@ -728,10 +729,12 @@ pub struct PriceComponent {
     #[serde(rename = "type")]
     pub component_type: TariffDimensionType,
     /// Price per unit (excl. VAT) for this component.
-    pub price: f64,
+    #[serde(with = "crate::decimal")]
+    pub price: Decimal,
     /// Applicable VAT percentage for this tariff dimension. If omitted, no VAT applies.
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub vat: Option<f64>,
+    #[serde(with = "crate::decimal::option")]
+    pub vat: Option<Decimal>,
     /// Minimum amount to be billed. Unit depends on the `component_type`.
     pub step_size: u32,
 }
@@ -1822,6 +1825,7 @@ pub struct Location {
 mod tests {
     use super::*;
     use crate::common::BusinessDetails;
+    use rust_decimal::dec;
 
     fn make_role(role: Role, party: &str, country: &str) -> CredentialsRole {
         CredentialsRole {
@@ -2562,7 +2566,7 @@ mod tests {
             }],
             signed_data: None,
             total_cost: crate::common::Price {
-                excl_vat: 4.00,
+                excl_vat: dec!(4.00),
                 incl_vat: None,
             },
             total_fixed_cost: None,
@@ -2750,8 +2754,8 @@ mod tests {
     fn price_component_type_field_renamed() {
         let pc = PriceComponent {
             component_type: TariffDimensionType::Energy,
-            price: 0.25,
-            vat: Some(21.0),
+            price: dec!(0.25),
+            vat: Some(dec!(21.0)),
             step_size: 1,
         };
         let json = serde_json::to_string(&pc).unwrap();
@@ -2766,7 +2770,7 @@ mod tests {
 
         let back: PriceComponent = serde_json::from_str(&json).unwrap();
         assert_eq!(back.component_type, TariffDimensionType::Energy);
-        assert!((back.price - 0.25).abs() < f64::EPSILON);
+        assert_eq!(back.price, dec!(0.25));
         assert_eq!(back.step_size, 1);
     }
 
@@ -2774,7 +2778,7 @@ mod tests {
     fn price_component_vat_omitted_when_none() {
         let pc = PriceComponent {
             component_type: TariffDimensionType::Flat,
-            price: 1.00,
+            price: dec!(1.00),
             vat: None,
             step_size: 1,
         };
@@ -2790,7 +2794,7 @@ mod tests {
         let te = TariffElement {
             price_components: vec![PriceComponent {
                 component_type: TariffDimensionType::Time,
-                price: 2.00,
+                price: dec!(2.00),
                 vat: None,
                 step_size: 300,
             }],
@@ -2827,7 +2831,7 @@ mod tests {
             elements: vec![TariffElement {
                 price_components: vec![PriceComponent {
                     component_type: TariffDimensionType::Energy,
-                    price: 0.30,
+                    price: dec!(0.30),
                     vat: None,
                     step_size: 1,
                 }],
@@ -2909,7 +2913,7 @@ mod tests {
             tariff.elements[0].price_components[1].component_type,
             TariffDimensionType::Time
         );
-        assert!((tariff.elements[0].price_components[1].price - 2.00).abs() < f64::EPSILON);
+        assert_eq!(tariff.elements[0].price_components[1].price, dec!(2.00));
         assert_eq!(tariff.elements[0].price_components[1].step_size, 300);
     }
 

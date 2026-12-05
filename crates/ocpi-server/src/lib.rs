@@ -12090,6 +12090,7 @@ mod tests {
         },
         OcpiStatusCode,
     };
+    use rust_decimal::dec;
 
     fn make_session(id: &str, ts: DateTime<Utc>) -> Session {
         use ocpi_types::common::{CiString2, CiString3, CiString36};
@@ -12464,7 +12465,7 @@ mod tests {
             }],
             signed_data: None,
             total_cost: ocpi_types::common::Price {
-                excl_vat: 2.50,
+                excl_vat: dec!(2.50),
                 incl_vat: None,
             },
             total_fixed_cost: None,
@@ -12612,7 +12613,7 @@ mod tests {
             }],
             signed_data: None,
             total_cost: ocpi_types::common::Price {
-                excl_vat: 2.50,
+                excl_vat: dec!(2.50),
                 incl_vat: None,
             },
             total_fixed_cost: None,
@@ -12732,7 +12733,7 @@ mod tests {
             elements: vec![TariffElement {
                 price_components: vec![PriceComponent {
                     component_type: TariffDimensionType::Energy,
-                    price: 0.25,
+                    price: dec!(0.25),
                     vat: None,
                     step_size: 1,
                 }],
@@ -14308,8 +14309,8 @@ mod tests {
             id: CiString36::try_from(id).unwrap(),
             authorization_reference: CiString36::try_from("AUTH-REF-1").unwrap(),
             total_costs: ocpi_types::common::Price {
-                excl_vat: 10.00,
-                incl_vat: Some(12.10),
+                excl_vat: dec!(10.00),
+                incl_vat: Some(dec!(12.10)),
             },
             currency: CiString3::try_from("EUR").unwrap(),
             eft_data: vec![CiString255::try_from("IBAN NL00BANK0123456789").unwrap()],

@@ -30,6 +30,7 @@
 //! Spec: `specs/ocpi/2.2.1/mod_sessions.asciidoc` and
 //! `specs/ocpi/2.2.1/mod_cdrs.asciidoc` — §Sender + §Receiver Interface.
 
+use rust_decimal::dec;
 use std::sync::Arc;
 
 use ocpi_client::{ClientError, OcpiClient};
@@ -138,7 +139,7 @@ fn make_cdr(id: &str, ts: DateTime<Utc>) -> Cdr {
         }],
         signed_data: None,
         total_cost: Price {
-            excl_vat: 4.00,
+            excl_vat: dec!(4.00),
             incl_vat: None,
         },
         total_fixed_cost: None,
@@ -376,7 +377,7 @@ async fn m4_cdrs_round_trip() {
         .expect("GET single CDR should return 200");
     assert_eq!(cdr.id.as_str(), "CDR1");
     assert_eq!(cdr.total_energy, 120.0);
-    assert_eq!(cdr.total_cost.excl_vat, 4.00);
+    assert_eq!(cdr.total_cost.excl_vat, dec!(4.00));
     assert_eq!(cdr.cdr_location.evse_id.as_str(), "BE*BEC*E041503001");
     assert_eq!(cdr.charging_periods.len(), 1, "nested period round-trips");
 

@@ -29,6 +29,7 @@
 //! (Sender §Tariff object, Receiver `PUT`/`DELETE` at
 //! `{country_code}/{party_id}/{tariff_id}`).
 
+use rust_decimal::dec;
 use std::sync::Arc;
 
 use ocpi_client::{ClientError, OcpiClient};
@@ -128,7 +129,7 @@ async fn m7_tariffs_2_2_reuse_put_get_list_delete_round_trip() {
     assert_eq!(tariff.id.as_str(), "16");
     assert_eq!(tariff.currency, "EUR");
     assert_eq!(tariff.elements.len(), 1);
-    assert_eq!(tariff.elements[0].price_components[0].price, 0.25);
+    assert_eq!(tariff.elements[0].price_components[0].price, dec!(0.25));
 
     // ── PUT a new 2.2 tariff via the unqualified receiver method. ───────────
     let new = make_tariff("18", base_ts + Duration::seconds(5));

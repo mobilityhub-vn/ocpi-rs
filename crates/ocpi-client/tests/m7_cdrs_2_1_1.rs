@@ -23,6 +23,7 @@
 //!
 //! Spec: OCPI 2.1.1 — *CDRs* module (§10), `specs/ocpi/2.1.1/OCPI_2.1.1.pdf`.
 
+use rust_decimal::dec;
 use std::sync::Arc;
 
 use ocpi_client::{ClientError, OcpiClient};
@@ -145,7 +146,7 @@ async fn m7_cdrs_2_1_1_post_get_list_round_trip() {
     assert_eq!(cdr.auth_id.as_str(), "DE8ACC12E46L89");
     assert_eq!(cdr.auth_method, AuthMethod::Whitelist);
     assert_eq!(cdr.location.id.as_str(), "LOC1");
-    assert_eq!(cdr.total_cost, 4.00);
+    assert_eq!(cdr.total_cost, dec!(4.00));
     assert_eq!(cdr.currency, "EUR");
 
     // ── POST a new CDR → 201 + Location header pointing at the stored CDR. ──

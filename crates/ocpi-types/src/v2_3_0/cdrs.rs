@@ -139,6 +139,7 @@ pub struct Cdr {
 #[cfg(test)]
 mod tests {
     use super::Cdr;
+    use rust_decimal::dec;
 
     /// A North-American CDR: `total_cost` carries `before_taxes` plus an itemised
     /// GST+QST `taxes` list, and the embedded tariff carries `tax_included`. The
@@ -205,7 +206,7 @@ mod tests {
             "last_updated": "2026-07-11T10:00:00Z"
         }"#;
         let cdr: Cdr = serde_json::from_str(json).unwrap();
-        assert_eq!(cdr.total_cost.before_taxes, 2.00);
+        assert_eq!(cdr.total_cost.before_taxes, dec!(2.00));
         assert_eq!(cdr.total_cost.taxes.len(), 2);
         assert_eq!(cdr.total_cost.taxes[1].name, "QST");
         assert_eq!(

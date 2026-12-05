@@ -22,6 +22,8 @@ url.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# `dec!` literals in tests.
+rust_decimal = { workspace = true, features = ["macros"] }
 # Integration tests stand up real in-process axum servers on a loopback socket
 # and drive them through `OcpiClient`. The `axum` feature pulls in the
 # ready-made receiver routers; `tokio`'s `net` feature supplies the
