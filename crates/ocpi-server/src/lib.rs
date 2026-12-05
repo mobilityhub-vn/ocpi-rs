@@ -6796,17 +6796,222 @@ pub mod http {
     // `credentials_2_3_0_router`.
     use ocpi_types::v2_3_0::Credentials as Credentials230;
 
+    // ── Authentication ────────────────────────────────────────────────────────
+    //
+    // Every router except the three Credentials routers sits behind the layer
+    // below. Credentials routers authenticate inside their handlers (a
+    // registration handshake uses Token A, then Token C).
+
+    /// Decides whether the token on an inbound request is accepted.
+    ///
+    /// `token` is the plain token: the router has already stripped the
+    /// `Token ` prefix and, for OCPI 2.2.1 and later, undone the Base64 encoding.
+    /// It is never empty. OCPI 2.1.1 and 2.2 peers send the token without
+    /// encoding, so the router tries the decoded form first and the text as
+    /// sent second; a verifier sees one or two candidates and answers for each.
+    ///
+    /// The verifier proves who is calling, not what they may touch. A caller
+    /// holding a valid token can still address any `{country_code}/{party_id}`
+    /// in the path: a Hub, or any host serving several parties, must check that
+    /// pair against the caller in its handlers.
+    pub trait TokenVerifier: Send + Sync + 'static {
+        /// `true` if `token` may call this server.
+        fn verify(&self, token: &str) -> bool;
+    }
+
+    impl<V: TokenVerifier + ?Sized> TokenVerifier for Arc<V> {
+        fn verify(&self, token: &str) -> bool {
+            (**self).verify(token)
+        }
+    }
+
+    /// A [`TokenVerifier`] that admits tokens registered through the Credentials
+    /// handshake, so one store serves both the handshake and the module routers.
+    impl TokenVerifier for CredentialsConfig {
+        fn verify(&self, token: &str) -> bool {
+            self.is_registered(token)
+        }
+    }
+
+    /// See [`CredentialsConfig`]: the OCPI 2.1.1 store.
+    impl TokenVerifier for Credentials2111Config {
+        fn verify(&self, token: &str) -> bool {
+            self.is_registered(token)
+        }
+    }
+
+    /// See [`CredentialsConfig`]: the OCPI 2.3.0 store.
+    impl TokenVerifier for Credentials230Config {
+        fn verify(&self, token: &str) -> bool {
+            self.is_registered(token)
+        }
+    }
+
+    /// A fixed set of tokens, compared in constant time.
+    ///
+    /// For a server with a few known peers whose tokens come from configuration.
+    /// Empty strings are dropped, so an empty set admits nobody. `Debug` prints
+    /// the count, never the tokens.
+    #[derive(Clone, Default)]
+    pub struct StaticTokens {
+        tokens: Vec<String>,
+    }
+
+    impl StaticTokens {
+        /// Build the set from plain (not Base64) tokens.
+        pub fn new<I, S>(tokens: I) -> Self
+        where
+            I: IntoIterator<Item = S>,
+            S: Into<String>,
+        {
+            Self {
+                tokens: tokens
+                    .into_iter()
+                    .map(Into::into)
+                    .filter(|t| !t.is_empty())
+                    .collect(),
+            }
+        }
+    }
+
+    impl std::fmt::Debug for StaticTokens {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("StaticTokens")
+                .field("count", &self.tokens.len())
+                .finish()
+        }
+    }
+
+    impl TokenVerifier for StaticTokens {
+        fn verify(&self, token: &str) -> bool {
+            use subtle::ConstantTimeEq as _;
+            // Compare against every token so the time does not reveal which one
+            // (if any) matched.
+            let mut found = subtle::Choice::from(0);
+            for known in &self.tokens {
+                found |= known.as_bytes().ct_eq(token.as_bytes());
+            }
+            found.into()
+        }
+    }
+
+    /// How a router authenticates its callers. Every module router takes one,
+    /// so a router cannot be built by accident without a decision.
+    ///
+    /// - [`Auth::verifier`]: require `Authorization: Token …` and ask a
+    ///   [`TokenVerifier`]. A missing, malformed or unknown token gets
+    ///   `401 Unauthorized` and the request never reaches a handler.
+    /// - [`Auth::disabled`]: no check at all. Only for tests and for a server
+    ///   whose requests are already authenticated by something in front of it.
+    ///
+    /// `Auth` is cheap to clone; share one across routers.
+    #[derive(Clone)]
+    pub struct Auth(AuthKind);
+
+    #[derive(Clone)]
+    enum AuthKind {
+        Verify(Arc<dyn TokenVerifier>),
+        Disabled,
+    }
+
+    impl Auth {
+        /// Require a valid token, decided by `verifier`.
+        pub fn verifier(verifier: impl TokenVerifier) -> Self {
+            Self(AuthKind::Verify(Arc::new(verifier)))
+        }
+
+        /// Accept every request without looking at the `Authorization` header.
+        ///
+        /// Anyone who can reach the router can then read and write what it
+        /// serves. Do not use this on a server that faces a network you do not
+        /// control.
+        #[must_use]
+        pub fn disabled() -> Self {
+            Self(AuthKind::Disabled)
+        }
+    }
+
+    impl std::fmt::Debug for Auth {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self.0 {
+                AuthKind::Verify(_) => f.write_str("Auth::verifier(..)"),
+                AuthKind::Disabled => f.write_str("Auth::disabled()"),
+            }
+        }
+    }
+
+    /// Put `router` behind the token check of `auth`. The layer also covers the
+    /// router's fallback, so an unauthenticated caller learns nothing about
+    /// which paths exist.
+    fn secure(router: Router, auth: Auth) -> Router {
+        router.layer(axum::middleware::from_fn_with_state(auth, require_token))
+    }
+
+    async fn require_token(
+        State(auth): State<Auth>,
+        request: axum::extract::Request,
+        next: axum::middleware::Next,
+    ) -> Response {
+        let admitted = match &auth.0 {
+            AuthKind::Disabled => true,
+            AuthKind::Verify(verifier) => request
+                .headers()
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| token_admitted(verifier.as_ref(), value)),
+        };
+        if admitted {
+            next.run(request).await
+        } else {
+            unauthorized()
+        }
+    }
+
+    fn unauthorized() -> Response {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(OcpiResponse::<()>::error(
+                OcpiStatusCode::ClientError,
+                "unauthorized",
+            )),
+        )
+            .into_response()
+    }
+
+    /// `true` if the `Authorization` header value carries a token the verifier
+    /// accepts, as sent (2.1.1, 2.2) or Base64-decoded (2.2.1, 2.3.0).
+    fn token_admitted(verifier: &dyn TokenVerifier, header: &str) -> bool {
+        let Some(sent) = header.strip_prefix("Token ") else {
+            return false;
+        };
+        let sent = sent.trim();
+        if sent.is_empty() {
+            return false;
+        }
+        if let Some(decoded) = CredentialToken::from_header_value(header) {
+            if !decoded.as_str().is_empty() && verifier.verify(decoded.as_str()) {
+                return true;
+            }
+        }
+        verifier.verify(sent)
+    }
+
     // ── Versions ──────────────────────────────────────────────────────────────
 
     /// Build an axum router exposing `GET /versions` and `GET /versions/{version}`.
     ///
     /// Pass a [`VersionsConfig`] populated with the versions and endpoint URLs
     /// your OCPI node supports.
-    pub fn versions_router(config: VersionsConfig) -> Router {
-        Router::new()
-            .route("/versions", get(list_versions))
-            .route("/versions/{version}", get(version_details))
-            .with_state(Arc::new(config))
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn versions_router(config: VersionsConfig, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/versions", get(list_versions))
+                .route("/versions/{version}", get(version_details))
+                .with_state(Arc::new(config)),
+            auth,
+        )
     }
 
     async fn list_versions(State(cfg): State<Arc<VersionsConfig>>) -> Response {
@@ -7356,18 +7561,23 @@ pub mod http {
     /// OCPI routing headers (`OCPI-from/to-party-id/country-code`) are accepted
     /// on all routes; they are not enforced at this layer and can be validated
     /// by middleware in production deployments.
-    pub fn sessions_router(config: Arc<SessionsConfig>) -> Router {
-        Router::new()
-            .route("/sessions", get(sessions_list))
-            .route(
-                "/sessions/{session_id}/charging_preferences",
-                put(sessions_charging_preferences),
-            )
-            .route(
-                "/sessions/{country_code}/{party_id}/{session_id}",
-                get(sessions_get).put(sessions_put).patch(sessions_patch),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn sessions_router(config: Arc<SessionsConfig>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/sessions", get(sessions_list))
+                .route(
+                    "/sessions/{session_id}/charging_preferences",
+                    put(sessions_charging_preferences),
+                )
+                .route(
+                    "/sessions/{country_code}/{party_id}/{session_id}",
+                    get(sessions_get).put(sessions_put).patch(sessions_patch),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn sessions_list(
@@ -7507,16 +7717,21 @@ pub mod http {
     /// carry the `{country_code}/{party_id}/{session_id}` segments. There is
     /// **no** `charging_preferences` route (a 2.2 addition). Only the payload
     /// is the 2.1.1 [`Session2111`] shape.
-    pub fn sessions_2_1_1_router(config: Arc<Sessions2111Config>) -> Router {
-        Router::new()
-            .route("/sessions", get(sessions_2_1_1_list))
-            .route(
-                "/sessions/{country_code}/{party_id}/{session_id}",
-                get(sessions_2_1_1_get)
-                    .put(sessions_2_1_1_put)
-                    .patch(sessions_2_1_1_patch),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn sessions_2_1_1_router(config: Arc<Sessions2111Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/sessions", get(sessions_2_1_1_list))
+                .route(
+                    "/sessions/{country_code}/{party_id}/{session_id}",
+                    get(sessions_2_1_1_get)
+                        .put(sessions_2_1_1_put)
+                        .patch(sessions_2_1_1_patch),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn sessions_2_1_1_list(
@@ -7620,11 +7835,16 @@ pub mod http {
     ///
     /// OCPI routing headers (`OCPI-from/to-party-id/country-code`) are accepted
     /// on all routes; they are not enforced at this layer.
-    pub fn cdrs_router(config: Arc<CdrsConfig>) -> Router {
-        Router::new()
-            .route("/cdrs", get(cdrs_list).post(cdrs_post))
-            .route("/cdrs/{cdr_id}", get(cdrs_get))
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn cdrs_router(config: Arc<CdrsConfig>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/cdrs", get(cdrs_list).post(cdrs_post))
+                .route("/cdrs/{cdr_id}", get(cdrs_get))
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn cdrs_list(
@@ -7704,11 +7924,16 @@ pub mod http {
     ///   `201 Created` with a `Location` header pointing to the stored CDR.
     ///
     /// Only the payload is the 2.1.1 [`Cdr2111`] shape.
-    pub fn cdrs_2_1_1_router(config: Arc<Cdrs2111Config>) -> Router {
-        Router::new()
-            .route("/cdrs", get(cdrs_2_1_1_list).post(cdrs_2_1_1_post))
-            .route("/cdrs/{cdr_id}", get(cdrs_2_1_1_get))
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn cdrs_2_1_1_router(config: Arc<Cdrs2111Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/cdrs", get(cdrs_2_1_1_list).post(cdrs_2_1_1_post))
+                .route("/cdrs/{cdr_id}", get(cdrs_2_1_1_get))
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn cdrs_2_1_1_list(
@@ -7796,11 +8021,16 @@ pub mod http {
     /// Only the payload is the 2.2 [`Cdr22`] shape (a `CdrToken` with no
     /// `country_code`/`party_id`, a `Cdr` with no `home_charging_compensation`,
     /// a `CdrLocation` with a required `postal_code` and no `state`).
-    pub fn cdrs_2_2_router(config: Arc<Cdrs22Config>) -> Router {
-        Router::new()
-            .route("/cdrs", get(cdrs_2_2_list).post(cdrs_2_2_post))
-            .route("/cdrs/{cdr_id}", get(cdrs_2_2_get))
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn cdrs_2_2_router(config: Arc<Cdrs22Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/cdrs", get(cdrs_2_2_list).post(cdrs_2_2_post))
+                .route("/cdrs/{cdr_id}", get(cdrs_2_2_get))
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn cdrs_2_2_list(
@@ -7896,22 +8126,27 @@ pub mod http {
     /// OCPI routing headers (`OCPI-from/to-party-id/country-code`) are accepted
     /// on all routes; they are not enforced at this layer. The PTP-side **Sender**
     /// interface (the CPO→PTP client getters) is a separate follow-up slice.
-    pub fn payments_2_3_0_router(config: Arc<Payments230Config>) -> Router {
-        Router::new()
-            .route("/payments/terminals", post(payments_2_3_0_post_terminal))
-            .route(
-                "/payments/terminals/{terminal_id}",
-                get(payments_2_3_0_get_terminal),
-            )
-            .route(
-                "/payments/financial-advice-confirmations",
-                post(payments_2_3_0_post_confirmation),
-            )
-            .route(
-                "/payments/financial-advice-confirmations/{id}",
-                get(payments_2_3_0_get_confirmation),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn payments_2_3_0_router(config: Arc<Payments230Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/payments/terminals", post(payments_2_3_0_post_terminal))
+                .route(
+                    "/payments/terminals/{terminal_id}",
+                    get(payments_2_3_0_get_terminal),
+                )
+                .route(
+                    "/payments/financial-advice-confirmations",
+                    post(payments_2_3_0_post_confirmation),
+                )
+                .route(
+                    "/payments/financial-advice-confirmations/{id}",
+                    get(payments_2_3_0_get_confirmation),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn payments_2_3_0_get_terminal(
@@ -7992,14 +8227,19 @@ pub mod http {
     ///
     /// OCPI routing headers (`OCPI-from/to-party-id/country-code`) are accepted
     /// on all routes; they are not enforced at this layer.
-    pub fn tariffs_router(config: Arc<TariffsConfig>) -> Router {
-        Router::new()
-            .route("/tariffs", get(tariffs_list))
-            .route(
-                "/tariffs/{country_code}/{party_id}/{tariff_id}",
-                get(tariffs_get).put(tariffs_put).delete(tariffs_delete),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn tariffs_router(config: Arc<TariffsConfig>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/tariffs", get(tariffs_list))
+                .route(
+                    "/tariffs/{country_code}/{party_id}/{tariff_id}",
+                    get(tariffs_get).put(tariffs_put).delete(tariffs_delete),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn tariffs_list(
@@ -8104,16 +8344,21 @@ pub mod http {
     /// Paths are identical to 2.2.1; only the [`Tariff2111`] object shape
     /// differs. The 2.1.1 Receiver `PATCH` (partial updates, §11.2.2) is
     /// deferred for parity with [`tariffs_router`].
-    pub fn tariffs_2_1_1_router(config: Arc<Tariffs2111Config>) -> Router {
-        Router::new()
-            .route("/tariffs", get(tariffs_2_1_1_list))
-            .route(
-                "/tariffs/{country_code}/{party_id}/{tariff_id}",
-                get(tariffs_2_1_1_get)
-                    .put(tariffs_2_1_1_put)
-                    .delete(tariffs_2_1_1_delete),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn tariffs_2_1_1_router(config: Arc<Tariffs2111Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/tariffs", get(tariffs_2_1_1_list))
+                .route(
+                    "/tariffs/{country_code}/{party_id}/{tariff_id}",
+                    get(tariffs_2_1_1_get)
+                        .put(tariffs_2_1_1_put)
+                        .delete(tariffs_2_1_1_delete),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn tariffs_2_1_1_list(
@@ -8222,16 +8467,21 @@ pub mod http {
     /// stored and re-served intact; a `total_cost` missing the required
     /// `before_taxes` is rejected on the `PUT` deserialize before it reaches the
     /// store.
-    pub fn sessions_2_3_0_router(config: Arc<Sessions230Config>) -> Router {
-        Router::new()
-            .route("/sessions", get(sessions_2_3_0_list))
-            .route(
-                "/sessions/{country_code}/{party_id}/{session_id}",
-                get(sessions_2_3_0_get)
-                    .put(sessions_2_3_0_put)
-                    .patch(sessions_2_3_0_patch),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn sessions_2_3_0_router(config: Arc<Sessions230Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/sessions", get(sessions_2_3_0_list))
+                .route(
+                    "/sessions/{country_code}/{party_id}/{session_id}",
+                    get(sessions_2_3_0_get)
+                        .put(sessions_2_3_0_put)
+                        .patch(sessions_2_3_0_patch),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn sessions_2_3_0_list(
@@ -8339,11 +8589,16 @@ pub mod http {
     /// survives the hop. A `POST` body omitting the required `total_cost` (or a
     /// `total_cost` omitting `before_taxes`) is rejected on deserialize by the
     /// `Json` extractor before it reaches the store.
-    pub fn cdrs_2_3_0_router(config: Arc<Cdrs230Config>) -> Router {
-        Router::new()
-            .route("/cdrs", get(cdrs_2_3_0_list).post(cdrs_2_3_0_post))
-            .route("/cdrs/{cdr_id}", get(cdrs_2_3_0_get))
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn cdrs_2_3_0_router(config: Arc<Cdrs230Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/cdrs", get(cdrs_2_3_0_list).post(cdrs_2_3_0_post))
+                .route("/cdrs/{cdr_id}", get(cdrs_2_3_0_get))
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn cdrs_2_3_0_list(
@@ -8431,16 +8686,21 @@ pub mod http {
     /// `tax_included` is rejected on deserialize before it reaches the store. The
     /// 2.3.0 Receiver `PATCH` (partial updates) is deferred for parity with
     /// [`tariffs_router`] / [`tariffs_2_1_1_router`], which also omit it.
-    pub fn tariffs_2_3_0_router(config: Arc<Tariffs230Config>) -> Router {
-        Router::new()
-            .route("/tariffs", get(tariffs_2_3_0_list))
-            .route(
-                "/tariffs/{country_code}/{party_id}/{tariff_id}",
-                get(tariffs_2_3_0_get)
-                    .put(tariffs_2_3_0_put)
-                    .delete(tariffs_2_3_0_delete),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn tariffs_2_3_0_router(config: Arc<Tariffs230Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/tariffs", get(tariffs_2_3_0_list))
+                .route(
+                    "/tariffs/{country_code}/{party_id}/{tariff_id}",
+                    get(tariffs_2_3_0_get)
+                        .put(tariffs_2_3_0_put)
+                        .delete(tariffs_2_3_0_delete),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn tariffs_2_3_0_list(
@@ -8544,15 +8804,20 @@ pub mod http {
     ///
     /// OCPI routing headers (`OCPI-from/to-party-id/country-code`) are accepted
     /// on all routes; they are not enforced at this layer.
-    pub fn tokens_router(config: Arc<TokensConfig>) -> Router {
-        Router::new()
-            .route("/tokens", get(tokens_list))
-            .route(
-                "/tokens/{country_code}/{party_id}/{token_uid}",
-                get(tokens_get).put(tokens_put).patch(tokens_patch),
-            )
-            .route("/tokens/{token_uid}/authorize", post(tokens_authorize))
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn tokens_router(config: Arc<TokensConfig>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/tokens", get(tokens_list))
+                .route(
+                    "/tokens/{country_code}/{party_id}/{token_uid}",
+                    get(tokens_get).put(tokens_put).patch(tokens_patch),
+                )
+                .route("/tokens/{token_uid}/authorize", post(tokens_authorize))
+                .with_state(config),
+            auth,
+        )
     }
 
     #[derive(ocpi_types::serde::Deserialize)]
@@ -8704,20 +8969,25 @@ pub mod http {
     /// - `POST  /tokens/{token_uid}/authorize` — real-time authorize
     ///
     /// The `?type=` query selects the [`TokenType2111`] (defaults to `RFID`).
-    pub fn tokens_2_1_1_router(config: Arc<Tokens2111Config>) -> Router {
-        Router::new()
-            .route("/tokens", get(tokens_2_1_1_list))
-            .route(
-                "/tokens/{country_code}/{party_id}/{token_uid}",
-                get(tokens_2_1_1_get)
-                    .put(tokens_2_1_1_put)
-                    .patch(tokens_2_1_1_patch),
-            )
-            .route(
-                "/tokens/{token_uid}/authorize",
-                post(tokens_2_1_1_authorize),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn tokens_2_1_1_router(config: Arc<Tokens2111Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/tokens", get(tokens_2_1_1_list))
+                .route(
+                    "/tokens/{country_code}/{party_id}/{token_uid}",
+                    get(tokens_2_1_1_get)
+                        .put(tokens_2_1_1_put)
+                        .patch(tokens_2_1_1_patch),
+                )
+                .route(
+                    "/tokens/{token_uid}/authorize",
+                    post(tokens_2_1_1_authorize),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     #[derive(ocpi_types::serde::Deserialize)]
@@ -8871,18 +9141,23 @@ pub mod http {
     ///
     /// The default [`CommandsConfig`] responds `NOT_SUPPORTED` to every command.
     /// Wire a custom implementation for real CPO/OCPP bridging.
-    pub fn commands_router(config: Arc<CommandsConfig>) -> Router {
-        Router::new()
-            .route(
-                "/commands/CANCEL_RESERVATION",
-                post(cmds_cancel_reservation),
-            )
-            .route("/commands/RESERVE_NOW", post(cmds_reserve_now))
-            .route("/commands/START_SESSION", post(cmds_start_session))
-            .route("/commands/STOP_SESSION", post(cmds_stop_session))
-            .route("/commands/UNLOCK_CONNECTOR", post(cmds_unlock_connector))
-            .route("/commands/{command_type}/result", post(cmds_receive_result))
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn commands_router(config: Arc<CommandsConfig>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route(
+                    "/commands/CANCEL_RESERVATION",
+                    post(cmds_cancel_reservation),
+                )
+                .route("/commands/RESERVE_NOW", post(cmds_reserve_now))
+                .route("/commands/START_SESSION", post(cmds_start_session))
+                .route("/commands/STOP_SESSION", post(cmds_stop_session))
+                .route("/commands/UNLOCK_CONNECTOR", post(cmds_unlock_connector))
+                .route("/commands/{command_type}/result", post(cmds_receive_result))
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn cmds_cancel_reservation(
@@ -9022,20 +9297,25 @@ pub mod http {
     ///
     /// The default [`Commands2111Config`] responds `NOT_SUPPORTED` to every
     /// command. Wire a custom implementation for real CPO/OCPP bridging.
-    pub fn commands_2_1_1_router(config: Arc<Commands2111Config>) -> Router {
-        Router::new()
-            .route("/commands/RESERVE_NOW", post(cmds_2111_reserve_now))
-            .route("/commands/START_SESSION", post(cmds_2111_start_session))
-            .route("/commands/STOP_SESSION", post(cmds_2111_stop_session))
-            .route(
-                "/commands/UNLOCK_CONNECTOR",
-                post(cmds_2111_unlock_connector),
-            )
-            .route(
-                "/commands/{command_type}/result",
-                post(cmds_2111_receive_result),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn commands_2_1_1_router(config: Arc<Commands2111Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/commands/RESERVE_NOW", post(cmds_2111_reserve_now))
+                .route("/commands/START_SESSION", post(cmds_2111_start_session))
+                .route("/commands/STOP_SESSION", post(cmds_2111_stop_session))
+                .route(
+                    "/commands/UNLOCK_CONNECTOR",
+                    post(cmds_2111_unlock_connector),
+                )
+                .route(
+                    "/commands/{command_type}/result",
+                    post(cmds_2111_receive_result),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn cmds_2111_reserve_now(
@@ -9211,7 +9491,10 @@ pub mod http {
 
         #[test]
         fn router_constructs_without_panic() {
-            let _router = commands_2_1_1_router(Arc::new(Commands2111Config::new()));
+            let _router = commands_2_1_1_router(
+                Arc::new(Commands2111Config::new()),
+                crate::http::Auth::disabled(),
+            );
         }
     }
 
@@ -9236,21 +9519,26 @@ pub mod http {
     ///
     /// The default [`Commands22Config`] responds `NOT_SUPPORTED` to every command.
     /// Wire a custom implementation for real CPO/OCPP bridging.
-    pub fn commands_2_2_router(config: Arc<Commands22Config>) -> Router {
-        Router::new()
-            .route(
-                "/commands/CANCEL_RESERVATION",
-                post(cmds_22_cancel_reservation),
-            )
-            .route("/commands/RESERVE_NOW", post(cmds_22_reserve_now))
-            .route("/commands/START_SESSION", post(cmds_22_start_session))
-            .route("/commands/STOP_SESSION", post(cmds_22_stop_session))
-            .route("/commands/UNLOCK_CONNECTOR", post(cmds_22_unlock_connector))
-            .route(
-                "/commands/{command_type}/result",
-                post(cmds_22_receive_result),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn commands_2_2_router(config: Arc<Commands22Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route(
+                    "/commands/CANCEL_RESERVATION",
+                    post(cmds_22_cancel_reservation),
+                )
+                .route("/commands/RESERVE_NOW", post(cmds_22_reserve_now))
+                .route("/commands/START_SESSION", post(cmds_22_start_session))
+                .route("/commands/STOP_SESSION", post(cmds_22_stop_session))
+                .route("/commands/UNLOCK_CONNECTOR", post(cmds_22_unlock_connector))
+                .route(
+                    "/commands/{command_type}/result",
+                    post(cmds_22_receive_result),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn cmds_22_cancel_reservation(
@@ -9474,7 +9762,10 @@ pub mod http {
 
         #[test]
         fn router_constructs_without_panic() {
-            let _router = commands_2_2_router(Arc::new(Commands22Config::new()));
+            let _router = commands_2_2_router(
+                Arc::new(Commands22Config::new()),
+                crate::http::Auth::disabled(),
+            );
         }
     }
 
@@ -9518,27 +9809,32 @@ pub mod http {
     /// with the receiver `SetChargingProfile` `PUT` but carries a different body
     /// and is implemented by a different market role. Mount
     /// [`charging_profiles_sender_router`] for the SCSP/eMSP Sender interface.
-    pub fn charging_profiles_router(config: Arc<ChargingProfilesConfig>) -> Router {
-        Router::new()
-            .route(
-                "/chargingprofiles/{session_id}",
-                get(cp_get_active)
-                    .put(cp_set_profile)
-                    .delete(cp_clear_profile),
-            )
-            .route(
-                "/chargingprofiles/{session_id}/activeprofile",
-                post(cp_receive_active_result),
-            )
-            .route(
-                "/chargingprofiles/{session_id}/result",
-                post(cp_receive_profile_result),
-            )
-            .route(
-                "/chargingprofiles/{session_id}/clearprofile",
-                post(cp_receive_clear_result),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn charging_profiles_router(config: Arc<ChargingProfilesConfig>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route(
+                    "/chargingprofiles/{session_id}",
+                    get(cp_get_active)
+                        .put(cp_set_profile)
+                        .delete(cp_clear_profile),
+                )
+                .route(
+                    "/chargingprofiles/{session_id}/activeprofile",
+                    post(cp_receive_active_result),
+                )
+                .route(
+                    "/chargingprofiles/{session_id}/result",
+                    post(cp_receive_profile_result),
+                )
+                .route(
+                    "/chargingprofiles/{session_id}/clearprofile",
+                    post(cp_receive_clear_result),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn cp_get_active(
@@ -9670,25 +9966,33 @@ pub mod http {
     /// update.
     ///
     /// Spec: `mod_charging_profiles.asciidoc` §Sender Interface.
-    pub fn charging_profiles_sender_router(config: Arc<ChargingProfilesConfig>) -> Router {
-        Router::new()
-            .route(
-                "/chargingprofiles/{session_id}",
-                put(cp_receive_active_update),
-            )
-            .route(
-                "/chargingprofiles/{session_id}/activeprofile",
-                post(cp_receive_active_result),
-            )
-            .route(
-                "/chargingprofiles/{session_id}/result",
-                post(cp_receive_profile_result),
-            )
-            .route(
-                "/chargingprofiles/{session_id}/clearprofile",
-                post(cp_receive_clear_result),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn charging_profiles_sender_router(
+        config: Arc<ChargingProfilesConfig>,
+        auth: Auth,
+    ) -> Router {
+        secure(
+            Router::new()
+                .route(
+                    "/chargingprofiles/{session_id}",
+                    put(cp_receive_active_update),
+                )
+                .route(
+                    "/chargingprofiles/{session_id}/activeprofile",
+                    post(cp_receive_active_result),
+                )
+                .route(
+                    "/chargingprofiles/{session_id}/result",
+                    post(cp_receive_profile_result),
+                )
+                .route(
+                    "/chargingprofiles/{session_id}/clearprofile",
+                    post(cp_receive_clear_result),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn cp_receive_active_update(
@@ -9723,14 +10027,19 @@ pub mod http {
     /// - `GET  /clientinfo` — paginated list (Sender/Hub interface)
     /// - `GET  /clientinfo/{country_code}/{party_id}` — single entry (Receiver)
     /// - `PUT  /clientinfo/{country_code}/{party_id}` — upsert (Receiver)
-    pub fn hub_client_info_router(config: Arc<HubClientInfoConfig>) -> Router {
-        Router::new()
-            .route("/clientinfo", get(hub_client_info_list))
-            .route(
-                "/clientinfo/{country_code}/{party_id}",
-                get(hub_client_info_get).put(hub_client_info_put),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn hub_client_info_router(config: Arc<HubClientInfoConfig>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/clientinfo", get(hub_client_info_list))
+                .route(
+                    "/clientinfo/{country_code}/{party_id}",
+                    get(hub_client_info_get).put(hub_client_info_put),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn hub_client_info_list(
@@ -9813,22 +10122,27 @@ pub mod http {
     /// are not enforced at this layer and can be validated by middleware.
     ///
     /// Spec: `specs/ocpi/2.2.1/mod_locations.asciidoc` — §Receiver Interface.
-    pub fn locations_router(config: Arc<LocationsConfig>) -> Router {
-        Router::new()
-            .route("/locations", get(locations_list))
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}",
-                get(location_get).put(location_put).patch(location_patch),
-            )
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}",
-                get(evse_get).put(evse_put).patch(evse_patch),
-            )
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}/{connector_id}",
-                get(connector_get).put(connector_put).patch(connector_patch),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn locations_router(config: Arc<LocationsConfig>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/locations", get(locations_list))
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}",
+                    get(location_get).put(location_put).patch(location_patch),
+                )
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}",
+                    get(evse_get).put(evse_put).patch(evse_patch),
+                )
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}/{connector_id}",
+                    get(connector_get).put(connector_put).patch(connector_patch),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     /// `404 Not Found` with OCPI status `2003` (Unknown Location).
@@ -10052,27 +10366,32 @@ pub mod http {
     /// `OcpiClient::get_locations_2_1_1`.
     ///
     /// Spec: OCPI 2.1.1 — *Locations* module, §2.2 eMSP Interface.
-    pub fn locations_2_1_1_router(config: Arc<Locations2111Config>) -> Router {
-        Router::new()
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}",
-                get(location_2_1_1_get)
-                    .put(location_2_1_1_put)
-                    .patch(location_2_1_1_patch),
-            )
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}",
-                get(evse_2_1_1_get)
-                    .put(evse_2_1_1_put)
-                    .patch(evse_2_1_1_patch),
-            )
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}/{connector_id}",
-                get(connector_2_1_1_get)
-                    .put(connector_2_1_1_put)
-                    .patch(connector_2_1_1_patch),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn locations_2_1_1_router(config: Arc<Locations2111Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}",
+                    get(location_2_1_1_get)
+                        .put(location_2_1_1_put)
+                        .patch(location_2_1_1_patch),
+                )
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}",
+                    get(evse_2_1_1_get)
+                        .put(evse_2_1_1_put)
+                        .patch(evse_2_1_1_patch),
+                )
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}/{connector_id}",
+                    get(connector_2_1_1_get)
+                        .put(connector_2_1_1_put)
+                        .patch(connector_2_1_1_patch),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn location_2_1_1_get(
@@ -10242,19 +10561,24 @@ pub mod http {
     /// same server path.
     ///
     /// Spec: OCPI 2.1.1 — *Locations* module, §2.1 CPO (Sender) Interface.
-    pub fn locations_2_1_1_sender_router(config: Arc<Locations2111Config>) -> Router {
-        Router::new()
-            .route("/locations", get(locations_2_1_1_list))
-            .route("/locations/{location_id}", get(location_2_1_1_sender_get))
-            .route(
-                "/locations/{location_id}/{evse_uid}",
-                get(evse_2_1_1_sender_get),
-            )
-            .route(
-                "/locations/{location_id}/{evse_uid}/{connector_id}",
-                get(connector_2_1_1_sender_get),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn locations_2_1_1_sender_router(config: Arc<Locations2111Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/locations", get(locations_2_1_1_list))
+                .route("/locations/{location_id}", get(location_2_1_1_sender_get))
+                .route(
+                    "/locations/{location_id}/{evse_uid}",
+                    get(evse_2_1_1_sender_get),
+                )
+                .route(
+                    "/locations/{location_id}/{evse_uid}/{connector_id}",
+                    get(connector_2_1_1_sender_get),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn locations_2_1_1_list(
@@ -10346,25 +10670,30 @@ pub mod http {
     /// sender role, served by the separate [`locations_2_2_sender_router`].
     ///
     /// Spec: OCPI 2.2 — *Locations* module, eMSP (Receiver) Interface.
-    pub fn locations_2_2_router(config: Arc<Locations22Config>) -> Router {
-        Router::new()
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}",
-                get(location_2_2_get)
-                    .put(location_2_2_put)
-                    .patch(location_2_2_patch),
-            )
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}",
-                get(evse_2_2_get).put(evse_2_2_put).patch(evse_2_2_patch),
-            )
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}/{connector_id}",
-                get(connector_2_2_get)
-                    .put(connector_2_2_put)
-                    .patch(connector_2_2_patch),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn locations_2_2_router(config: Arc<Locations22Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}",
+                    get(location_2_2_get)
+                        .put(location_2_2_put)
+                        .patch(location_2_2_patch),
+                )
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}",
+                    get(evse_2_2_get).put(evse_2_2_put).patch(evse_2_2_patch),
+                )
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}/{connector_id}",
+                    get(connector_2_2_get)
+                        .put(connector_2_2_put)
+                        .patch(connector_2_2_patch),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn location_2_2_get(
@@ -10532,19 +10861,24 @@ pub mod http {
     /// server path.
     ///
     /// Spec: OCPI 2.2 — *Locations* module, CPO (Sender) Interface.
-    pub fn locations_2_2_sender_router(config: Arc<Locations22Config>) -> Router {
-        Router::new()
-            .route("/locations", get(locations_2_2_list))
-            .route("/locations/{location_id}", get(location_2_2_sender_get))
-            .route(
-                "/locations/{location_id}/{evse_uid}",
-                get(evse_2_2_sender_get),
-            )
-            .route(
-                "/locations/{location_id}/{evse_uid}/{connector_id}",
-                get(connector_2_2_sender_get),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn locations_2_2_sender_router(config: Arc<Locations22Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/locations", get(locations_2_2_list))
+                .route("/locations/{location_id}", get(location_2_2_sender_get))
+                .route(
+                    "/locations/{location_id}/{evse_uid}",
+                    get(evse_2_2_sender_get),
+                )
+                .route(
+                    "/locations/{location_id}/{evse_uid}/{connector_id}",
+                    get(connector_2_2_sender_get),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn locations_2_2_list(
@@ -10643,27 +10977,32 @@ pub mod http {
     ///
     /// Spec: OCPI 2.3.0 — *Locations* module, eMSP (Receiver) Interface
     /// (`specs/ocpi/2.3.0/mod_locations.asciidoc`).
-    pub fn locations_2_3_0_router(config: Arc<Locations230Config>) -> Router {
-        Router::new()
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}",
-                get(location_2_3_0_get)
-                    .put(location_2_3_0_put)
-                    .patch(location_2_3_0_patch),
-            )
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}",
-                get(evse_2_3_0_get)
-                    .put(evse_2_3_0_put)
-                    .patch(evse_2_3_0_patch),
-            )
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}/{connector_id}",
-                get(connector_2_3_0_get)
-                    .put(connector_2_3_0_put)
-                    .patch(connector_2_3_0_patch),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn locations_2_3_0_router(config: Arc<Locations230Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}",
+                    get(location_2_3_0_get)
+                        .put(location_2_3_0_put)
+                        .patch(location_2_3_0_patch),
+                )
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}",
+                    get(evse_2_3_0_get)
+                        .put(evse_2_3_0_put)
+                        .patch(evse_2_3_0_patch),
+                )
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}/{connector_id}",
+                    get(connector_2_3_0_get)
+                        .put(connector_2_3_0_put)
+                        .patch(connector_2_3_0_patch),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn location_2_3_0_get(
@@ -10835,19 +11174,24 @@ pub mod http {
     ///
     /// Spec: OCPI 2.3.0 — *Locations* module, CPO (Sender) Interface
     /// (`specs/ocpi/2.3.0/mod_locations.asciidoc`).
-    pub fn locations_2_3_0_sender_router(config: Arc<Locations230Config>) -> Router {
-        Router::new()
-            .route("/locations", get(locations_2_3_0_list))
-            .route("/locations/{location_id}", get(location_2_3_0_sender_get))
-            .route(
-                "/locations/{location_id}/{evse_uid}",
-                get(evse_2_3_0_sender_get),
-            )
-            .route(
-                "/locations/{location_id}/{evse_uid}/{connector_id}",
-                get(connector_2_3_0_sender_get),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn locations_2_3_0_sender_router(config: Arc<Locations230Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/locations", get(locations_2_3_0_list))
+                .route("/locations/{location_id}", get(location_2_3_0_sender_get))
+                .route(
+                    "/locations/{location_id}/{evse_uid}",
+                    get(evse_2_3_0_sender_get),
+                )
+                .route(
+                    "/locations/{location_id}/{evse_uid}/{connector_id}",
+                    get(connector_2_3_0_sender_get),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn locations_2_3_0_list(
@@ -13353,9 +13697,10 @@ mod tests {
 
     #[test]
     fn charging_profiles_sender_router_constructs_without_panic() {
-        let _router = http::charging_profiles_sender_router(std::sync::Arc::new(
-            ChargingProfilesConfig::new(),
-        ));
+        let _router = http::charging_profiles_sender_router(
+            std::sync::Arc::new(ChargingProfilesConfig::new()),
+            crate::http::Auth::disabled(),
+        );
     }
 
     // ── HubClientInfoConfig tests ─────────────────────────────────────────────

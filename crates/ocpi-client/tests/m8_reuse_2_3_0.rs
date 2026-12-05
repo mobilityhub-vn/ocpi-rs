@@ -104,7 +104,13 @@ fn start_session(response_url: &str) -> StartSession {
 #[tokio::test]
 async fn m8_commands_2_3_0_reuse_start_session_and_result_callback() {
     let (listener, base) = bind().await;
-    serve(listener, commands_router(Arc::new(CommandsConfig::new())));
+    serve(
+        listener,
+        commands_router(
+            Arc::new(CommandsConfig::new()),
+            ocpi_server::http::Auth::disabled(),
+        ),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
     let commands_url = format!("{base}/commands");
@@ -169,7 +175,10 @@ async fn m8_charging_profiles_2_3_0_reuse_sender_put_round_trips() {
     let (listener, base) = bind().await;
     serve(
         listener,
-        charging_profiles_sender_router(Arc::new(ChargingProfilesConfig::new())),
+        charging_profiles_sender_router(
+            Arc::new(ChargingProfilesConfig::new()),
+            ocpi_server::http::Auth::disabled(),
+        ),
     );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
@@ -196,7 +205,10 @@ async fn m8_charging_profiles_2_3_0_reuse_sender_body_rejected_by_receiver() {
     let (listener, base) = bind().await;
     serve(
         listener,
-        charging_profiles_router(Arc::new(ChargingProfilesConfig::new())),
+        charging_profiles_router(
+            Arc::new(ChargingProfilesConfig::new()),
+            ocpi_server::http::Auth::disabled(),
+        ),
     );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
@@ -252,7 +264,10 @@ async fn m8_hub_client_info_2_3_0_reuse_put_get_list_round_trip() {
         );
     }
     let (listener, base) = bind().await;
-    serve(listener, hub_client_info_router(Arc::clone(&store)));
+    serve(
+        listener,
+        hub_client_info_router(Arc::clone(&store), ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
     let clientinfo_url = format!("{base}/clientinfo");

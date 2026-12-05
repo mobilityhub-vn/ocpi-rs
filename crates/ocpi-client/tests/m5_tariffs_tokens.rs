@@ -118,7 +118,10 @@ async fn m5_tariffs_get_list_put_delete_round_trip() {
         cfg.put("NL", "CPO", &id, sample_tariff(&id, at(i)));
     }
     let (listener, base) = bind().await;
-    serve(listener, tariffs_router(cfg.clone()));
+    serve(
+        listener,
+        tariffs_router(cfg.clone(), ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), "tok");
     let tariffs_url = format!("{base}/tariffs");
@@ -211,7 +214,10 @@ async fn m5_tokens_list_put_patch_authorize_round_trip() {
         sample_token("BLOCKED9", at(2), false),
     );
     let (listener, base) = bind().await;
-    serve(listener, tokens_router(cfg.clone()));
+    serve(
+        listener,
+        tokens_router(cfg.clone(), ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), "tok");
     let tokens_url = format!("{base}/tokens");

@@ -99,7 +99,13 @@ async fn m7_credentials_2_1_1_fetch_back_end_to_end() {
     // ── Party A (eMSP, sender): answers B's fetch-back over a role-less
     //    /versions + /versions/2.1.1. ────────────────────────────────────────
     let (a_listener, a_base) = bind().await;
-    serve(a_listener, versions_router(versions_config_2_1_1(&a_base)));
+    serve(
+        a_listener,
+        versions_router(
+            versions_config_2_1_1(&a_base),
+            ocpi_server::http::Auth::disabled(),
+        ),
+    );
 
     // ── Party B (CPO, receiver): flat 2.1.1 credentials with fetch-back. ─────
     let (b_listener, b_base) = bind().await;

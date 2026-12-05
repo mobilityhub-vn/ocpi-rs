@@ -106,7 +106,13 @@ fn serve(listener: tokio::net::TcpListener, router: axum::Router) {
 async fn m8_credentials_2_3_0_hub_registration_preserves_hub_party_id() {
     // ── Party A (eMSP): answers B's fetch-back over its /versions. ──────────
     let (a_listener, a_base) = bind().await;
-    serve(a_listener, versions_router(versions_config(&a_base)));
+    serve(
+        a_listener,
+        versions_router(
+            versions_config(&a_base),
+            ocpi_server::http::Auth::disabled(),
+        ),
+    );
 
     // ── Party B (Hub): versions + 2.3.0 credentials, fetch-back enabled. ────
     // B's own credentials advertise it as a Hub via `hub_party_id`, and list
@@ -137,8 +143,11 @@ async fn m8_credentials_2_3_0_hub_registration_preserves_hub_party_id() {
         vec![VersionNumber::V2_3_0],
         Arc::new(OcpiVersionFetcher::new()),
     ));
-    let b_router =
-        versions_router(versions_config(&b_base)).merge(credentials_2_3_0_router(cred_cfg));
+    let b_router = versions_router(
+        versions_config(&b_base),
+        ocpi_server::http::Auth::disabled(),
+    )
+    .merge(credentials_2_3_0_router(cred_cfg));
     serve(b_listener, b_router);
 
     // ── Step 1: version negotiation selects 2.3.0. ──────────────────────────

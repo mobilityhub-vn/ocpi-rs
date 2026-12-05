@@ -45,6 +45,10 @@ url = "2.5"
 
 # Server
 axum = "0.8"
+# Constant-time token comparison for the server's `StaticTokens` verifier.
+subtle = "2.6"
+# Drives the routers in tests without opening a socket.
+tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 # CLI

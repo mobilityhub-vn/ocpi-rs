@@ -148,7 +148,10 @@ async fn m8_cdrs_2_3_0_post_get_list_round_trip() {
         store.store(make_cdr(id, ts));
     }
     let (listener, base) = bind().await;
-    serve(listener, cdrs_2_3_0_router(store));
+    serve(
+        listener,
+        cdrs_2_3_0_router(store, ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
     let cdrs_url = format!("{base}/cdrs");
@@ -219,7 +222,10 @@ async fn m8_cdrs_2_3_0_post_get_list_round_trip() {
 async fn m8_cdrs_2_3_0_rejects_total_cost_without_before_taxes() {
     let store = Arc::new(Cdrs230Config::new(BASE_URL));
     let (listener, base) = bind().await;
-    serve(listener, cdrs_2_3_0_router(store));
+    serve(
+        listener,
+        cdrs_2_3_0_router(store, ocpi_server::http::Auth::disabled()),
+    );
 
     // A CDR body whose `total_cost` is `{}` — the required `before_taxes` is
     // absent. Serde must reject it at the `Json` extractor.

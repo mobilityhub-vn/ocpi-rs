@@ -112,7 +112,10 @@ async fn m7_tariffs_2_2_reuse_put_get_list_delete_round_trip() {
         cfg.put("DE", "ALL", id, make_tariff(id, ts));
     }
     let (listener, base) = bind().await;
-    serve(listener, tariffs_router(cfg));
+    serve(
+        listener,
+        tariffs_router(cfg, ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
     let tariffs_url = format!("{base}/tariffs");

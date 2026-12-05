@@ -78,7 +78,10 @@ async fn m6_hub_client_info_round_trip() {
         );
     }
     let (listener, base) = bind().await;
-    serve(listener, hub_client_info_router(Arc::clone(&store)));
+    serve(
+        listener,
+        hub_client_info_router(Arc::clone(&store), ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
 

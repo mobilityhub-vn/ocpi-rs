@@ -189,7 +189,10 @@ async fn m4_sessions_round_trip() {
         store.put("NL", "CPO", id, make_session(id, ts));
     }
     let (listener, base) = bind().await;
-    serve(listener, sessions_router(store));
+    serve(
+        listener,
+        sessions_router(store, ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
     let sessions_url = format!("{base}/sessions");
@@ -358,7 +361,10 @@ async fn m4_cdrs_round_trip() {
         store.store(make_cdr(id, ts));
     }
     let (listener, base) = bind().await;
-    serve(listener, cdrs_router(store));
+    serve(
+        listener,
+        cdrs_router(store, ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
     let cdrs_url = format!("{base}/cdrs");

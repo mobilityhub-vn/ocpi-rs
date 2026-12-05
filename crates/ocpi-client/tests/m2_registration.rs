@@ -115,7 +115,13 @@ fn serve(listener: tokio::net::TcpListener, router: axum::Router) {
 async fn m2_registration_bootstrap_end_to_end() {
     // ── Party A (eMSP): answers B's fetch-back over its /versions. ──────────
     let (a_listener, a_base) = bind().await;
-    serve(a_listener, versions_router(versions_config(&a_base)));
+    serve(
+        a_listener,
+        versions_router(
+            versions_config(&a_base),
+            ocpi_server::http::Auth::disabled(),
+        ),
+    );
 
     // ── Party B (CPO): versions + credentials with fetch-back enabled. ──────
     let (b_listener, b_base) = bind().await;
@@ -131,7 +137,11 @@ async fn m2_registration_bootstrap_end_to_end() {
         vec![VersionNumber::V2_2_1],
         Arc::new(OcpiVersionFetcher::new()),
     ));
-    let b_router = versions_router(versions_config(&b_base)).merge(credentials_router(cred_cfg));
+    let b_router = versions_router(
+        versions_config(&b_base),
+        ocpi_server::http::Auth::disabled(),
+    )
+    .merge(credentials_router(cred_cfg));
     serve(b_listener, b_router);
 
     // ── Step 1: version negotiation (GET /versions, GET /versions/2.2.1). ───

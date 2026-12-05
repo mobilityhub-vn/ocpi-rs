@@ -129,7 +129,10 @@ async fn m8_tokens_2_3_0_reuse_put_list_authorize_round_trip() {
         make_token("SEED0002", base_ts + Duration::seconds(1), false),
     );
     let (listener, base) = bind().await;
-    serve(listener, tokens_router(cfg));
+    serve(
+        listener,
+        tokens_router(cfg, ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
     let tokens_url = format!("{base}/tokens");

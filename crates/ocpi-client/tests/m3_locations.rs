@@ -143,7 +143,10 @@ async fn m3_locations_round_trip() {
         store.put(make_location(id, ts));
     }
     let (listener, base) = bind().await;
-    serve(listener, locations_router(store));
+    serve(
+        listener,
+        locations_router(store, ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
 

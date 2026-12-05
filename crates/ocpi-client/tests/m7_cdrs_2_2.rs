@@ -124,7 +124,10 @@ async fn m7_cdrs_2_2_post_get_list_round_trip() {
         store.store(make_cdr(id, ts));
     }
     let (listener, base) = bind().await;
-    serve(listener, cdrs_2_2_router(store));
+    serve(
+        listener,
+        cdrs_2_2_router(store, ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
     let cdrs_url = format!("{base}/cdrs");

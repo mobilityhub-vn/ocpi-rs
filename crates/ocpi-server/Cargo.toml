@@ -14,15 +14,20 @@ categories.workspace = true
 [features]
 default = []
 # Enables the `http` module: ready-made axum routers for OCPI receiver endpoints.
-axum = ["dep:axum"]
+axum = ["dep:axum", "dep:subtle"]
 
 [dependencies]
 ocpi-types.workspace = true
 thiserror.workspace = true
 axum = { workspace = true, optional = true }
+subtle = { workspace = true, optional = true }
 
 [dev-dependencies]
 # The `http` module's handler tests are `async fn`s (they `.await` the axum
 # handlers directly), so they need a runtime + the `#[tokio::test]` macro.
 # `rt` + `macros` only — no `net`/`io`; test-only, absent from the prod tree.
 tokio = { workspace = true, features = ["rt", "macros"] }
+# `ServiceExt::oneshot`, to send a request through a router in the auth tests.
+tower.workspace = true
+# Builds the `Credentials` value in the auth tests.
+serde_json.workspace = true

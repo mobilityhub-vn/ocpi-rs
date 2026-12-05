@@ -100,7 +100,10 @@ async fn m8_tariffs_2_3_0_get_list_put_delete_round_trip() {
         cfg.put("CA", "EXA", &id, na_tariff(&id, at(i)));
     }
     let (listener, base) = bind().await;
-    serve(listener, tariffs_2_3_0_router(cfg.clone()));
+    serve(
+        listener,
+        tariffs_2_3_0_router(cfg.clone(), ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), "tok");
     let tariffs_url = format!("{base}/tariffs");
