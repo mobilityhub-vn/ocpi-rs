@@ -33,7 +33,10 @@ mobilityhub-ocpi-server = { version = "1.0.0", path = "crates/ocpi-server" }
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+# `float_roundtrip`: a JSON number is parsed to the nearest double. Without it
+# an amount written with padding zeros can come out one unit off (see the
+# `decimal` module of ocpi-types).
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 chrono = { version = "0.4", features = ["serde"] }
 base64 = "0.22"
 # Exact decimals for money. Its own `serde` feature stays off on purpose: a

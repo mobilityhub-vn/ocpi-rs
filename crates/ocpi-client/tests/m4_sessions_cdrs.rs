@@ -230,13 +230,12 @@ async fn m4_sessions_round_trip() {
     let next_url = meta
         .next_url
         .expect("a Link: rel=next header must advertise the second page");
-    // The server emits a relative Link target (RFC 8288 §3); the client returns
-    // it verbatim, so the consumer resolves it against the endpoint origin.
+    // The server's Link target is relative (RFC 8288); the client resolves it
+    // against the URL of the page it came with.
     assert!(
-        next_url.starts_with('/'),
-        "next link is a relative reference, got {next_url:?}"
+        next_url.starts_with(&base),
+        "next link is absolute, got {next_url:?}"
     );
-    let next_url = format!("{base}{next_url}");
 
     // ── Follow the next-page link to drain the remaining Session. ───────────
     let (page2, meta2) = client
@@ -404,11 +403,12 @@ async fn m4_cdrs_round_trip() {
     let next_url = meta
         .next_url
         .expect("a Link: rel=next header must advertise the second page");
+    // The server's Link target is relative (RFC 8288); the client resolves it
+    // against the URL of the page it came with.
     assert!(
-        next_url.starts_with('/'),
-        "next link is a relative reference, got {next_url:?}"
+        next_url.starts_with(&base),
+        "next link is absolute, got {next_url:?}"
     );
-    let next_url = format!("{base}{next_url}");
 
     // ── Follow the next-page link to drain the remaining CDR. ───────────────
     let (page2, meta2) = client

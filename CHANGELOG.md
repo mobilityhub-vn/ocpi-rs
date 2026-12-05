@@ -20,7 +20,8 @@ First release. Published on crates.io as `mobilityhub-ocpi-types`, `mobilityhub-
 - Response envelope, status codes, pagination, message-routing headers and the credentials handshake.
 - The `ocpi` command line tool (`versions`, `validate`).
 - Conformance payloads from the specification, and a fuzz harness for decoding untrusted JSON.
-- Server authentication: `Auth`, `TokenVerifier`, `StaticTokens`.
+- Server authentication: `Auth`, `TokenVerifier`, `StaticTokens`, `HandshakeTokens`, and
+  `issue_token_a` / `revoke_token_a` / `is_token_a` on the credentials stores.
 - `OpenEnum<T>` for values a partner adds on the 2.3.0 Location and CDR types.
 - Per-crate `LICENSE` and `README`, a publish dry run in CI, and RELEASING.md.
 
@@ -30,7 +31,11 @@ For anyone who used the repository before this release (it had no tags):
 
 - **Packages are renamed** to `mobilityhub-ocpi-*`. Change the dependency name in `Cargo.toml`; imports
   stay.
-- **Every module router takes an `Auth`.** The three credentials routers are unchanged.
+- **Every module router takes an `Auth`.**
+- **A credentials router registers only a Token A issued with `issue_token_a`.** Without that call
+  every `POST /credentials` is refused.
+- The credentials routers accept the token as sent as well as Base64-encoded.
+- `Debug` of credentials, tokens and the client prints `***` in place of the token.
 - **Money and tax rates are `rust_decimal::Decimal`**, not `f64`. The JSON is unchanged.
 - **The 2.3.0 open enum fields are `OpenEnum<T>`**, and `v2_3_0::CdrLocation` is its own type.
 - Public enums are `#[non_exhaustive]`.
@@ -46,10 +51,16 @@ For anyone who used the repository before this release (it had no tags):
 - A rejected write, including `post_cdr`, could be reported as success (#254).
 - `get_sessions` followed any `Link` entry, not only `rel="next"`; a missing `X-Total-Count` dropped the
   next link (#255).
+- A `/versions` list with a version this crate does not know no longer fails as a whole.
+- The server's next link keeps the request's filters and the prefix a router is nested under; the
+  client resolves a relative next link.
+- An amount written with padding zeros or a large exponent could be read one unit off.
 
 ### Security
 
 - 27 of the 30 server routers accepted requests without checking `Authorization`.
+- `POST /credentials` accepted any bearer: anyone could register, receive Token C, and make the
+  server request a URL of their choosing.
 - `url` 2.5.9 (RUSTSEC-2026-0592) and `quinn-udp` 0.5.16 (RUSTSEC-2026-0538); `pin-project-lite`
   moved off a yanked version.
 - Known: `chrono` is marked unmaintained (RUSTSEC-2026-0543) and stays in the 1.x API.

@@ -68,6 +68,7 @@ async fn m7_credentials_2_1_1_handshake_end_to_end() {
     let (b_listener, b_base) = bind().await;
     let b_credentials = credentials(TOKEN_C, &format!("{b_base}/versions"), "EXA", "NL");
     let cfg = Arc::new(Credentials2111Config::new(b_credentials.clone()));
+    cfg.issue_token_a(TOKEN_A);
     serve(b_listener, credentials_2_1_1_router(cfg));
     let credentials_url = format!("{b_base}/credentials");
 

@@ -43,8 +43,15 @@ pub const HEADER_LINK: &str = "Link";
 /// Earlier versions (2.1.1, 2.2) often omitted the encoding. This type
 /// always encodes on output. Interop with non-encoding peers requires a
 /// configuration flag at the HTTP client layer — not modelled here.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CredentialToken(String);
+
+/// Never prints the token, so it does not reach a log.
+impl std::fmt::Debug for CredentialToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CredentialToken(***)")
+    }
+}
 
 impl CredentialToken {
     /// Wrap a raw (plaintext) credentials token.

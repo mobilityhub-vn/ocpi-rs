@@ -17,7 +17,9 @@
 //! consequences:
 //!
 //! - A value of **up to 15 significant digits** survives reading and writing
-//!   unchanged (for example `99999999999.9999`).
+//!   unchanged (for example `99999999999.9999`), however the sender wrote it
+//!   (padding zeros, exponent). This relies on `serde_json`'s
+//!   `float_roundtrip` feature, which this crate turns on.
 //! - A value with more significant digits is rounded to the nearest double.
 //!   That includes a computed `Decimal` such as a division result, which may
 //!   carry up to 28 digits in memory: round it to your currency's scale before

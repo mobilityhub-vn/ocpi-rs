@@ -24,7 +24,7 @@ use crate::common::{BusinessDetails, CiString2, CiString3, Url};
 ///
 /// Spec: OCPI 2.1.1 — *Credentials* module / *Registration* use-case
 /// (`specs/ocpi/2.1.1/OCPI_2.1.1.pdf`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Credentials {
     /// Bearer token the remote party must use in subsequent requests.
     ///
@@ -39,6 +39,19 @@ pub struct Credentials {
     pub party_id: CiString3,
     /// ISO 3166-1 alpha-2 country code (e.g. `"NL"`).
     pub country_code: CiString2,
+}
+
+/// Never prints the token, so it does not reach a log.
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("token", &"***")
+            .field("url", &self.url)
+            .field("business_details", &self.business_details)
+            .field("party_id", &self.party_id)
+            .field("country_code", &self.country_code)
+            .finish_non_exhaustive()
+    }
 }
 
 #[cfg(test)]

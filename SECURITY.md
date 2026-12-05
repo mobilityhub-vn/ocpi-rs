@@ -41,7 +41,8 @@ OCPI parties exchange tokens and trust declared roles. When you build on
 authenticate every request (`Authorization: Token …`), and never infer a peer's
 role — read it from the negotiated credentials.
 
-The server routers require a token through `Auth`. A verifier says who is
+The server routers require a token through `Auth`, and a credentials router
+registers only a Token A issued with `issue_token_a`. A verifier says who is
 calling, not which `{country_code}/{party_id}` they may touch: check that in your
 handlers when you serve several parties. `Auth::disabled()` removes the check.
 The credentials handshake makes your server request a URL that the peer sends;

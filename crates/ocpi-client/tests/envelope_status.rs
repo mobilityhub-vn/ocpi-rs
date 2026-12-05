@@ -229,3 +229,10 @@ async fn a_refused_cdr_is_an_error_even_with_a_location() {
         .await;
     assert_rejected(result, OcpiStatusCode::InvalidParameters);
 }
+
+#[test]
+fn debug_output_does_not_print_the_client_token() {
+    let client = OcpiClient::new("https://p.test/".parse().expect("url"), "s3cr3t-token");
+    let printed = format!("{client:?}");
+    assert!(!printed.contains("s3cr3t-token"), "{printed}");
+}

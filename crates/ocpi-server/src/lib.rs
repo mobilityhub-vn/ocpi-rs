@@ -475,6 +475,8 @@ pub struct RegisteredParty {
 pub struct CredentialsConfig {
     /// The credentials this server returns on every successful request.
     pub own_credentials: Credentials,
+    /// Issued, unused Token A values.
+    token_a: std::sync::RwLock<std::collections::HashSet<String>>,
     registered: std::sync::RwLock<std::collections::HashMap<String, RegisteredParty>>,
     /// OCPI versions this server supports, used to negotiate the fetch-back
     /// version against the registering party's `/versions` list.
@@ -511,6 +513,7 @@ impl CredentialsConfig {
     pub fn new(own_credentials: Credentials) -> Self {
         Self {
             own_credentials,
+            token_a: std::sync::RwLock::default(),
             registered: std::sync::RwLock::new(std::collections::HashMap::new()),
             supported_versions: vec![VersionNumber::V2_2_1],
             fetcher: None,
@@ -536,10 +539,44 @@ impl CredentialsConfig {
     ) -> Self {
         Self {
             own_credentials,
+            token_a: std::sync::RwLock::default(),
             registered: std::sync::RwLock::new(std::collections::HashMap::new()),
             supported_versions,
             fetcher: Some(fetcher),
         }
+    }
+
+    /// Allow one registration with `token_a`, the specification's
+    /// `CREDENTIALS_TOKEN_A`, which you hand to the other party out of band.
+    ///
+    /// `POST /credentials` is refused unless it presents a Token A issued here.
+    /// A successful registration spends it; to register again after a
+    /// `DELETE`, issue a new one. An empty string is ignored.
+    pub fn issue_token_a(&self, token_a: impl Into<String>) {
+        let token_a = token_a.into();
+        if !token_a.is_empty() {
+            self.token_a
+                .write()
+                .expect("lock not poisoned")
+                .insert(token_a);
+        }
+    }
+
+    /// Withdraw a Token A. Returns `false` if it was not issued or already used.
+    pub fn revoke_token_a(&self, token_a: &str) -> bool {
+        self.token_a
+            .write()
+            .expect("lock not poisoned")
+            .remove(token_a)
+    }
+
+    /// `true` while `token` is an issued, unused Token A.
+    #[must_use]
+    pub fn is_token_a(&self, token: &str) -> bool {
+        self.token_a
+            .read()
+            .expect("lock not poisoned")
+            .contains(token)
     }
 
     /// Returns `true` if `token` belongs to a registered party.
@@ -725,6 +762,8 @@ pub struct Credentials2111Config {
     /// The credentials this server returns on every successful request — its
     /// `token` is the issued *Token C* the registry is keyed by.
     pub own_credentials: Credentials2111,
+    /// Issued, unused Token A values.
+    token_a: std::sync::RwLock<std::collections::HashSet<String>>,
     registered: std::sync::RwLock<std::collections::HashMap<String, RegisteredParty2111>>,
     /// OCPI versions this server supports, used to negotiate the fetch-back
     /// version against the registering party's `/versions` list.
@@ -773,6 +812,7 @@ impl Credentials2111Config {
     pub fn new(own_credentials: Credentials2111) -> Self {
         Self {
             own_credentials,
+            token_a: std::sync::RwLock::default(),
             registered: std::sync::RwLock::new(std::collections::HashMap::new()),
             supported_versions: vec![VersionNumber::V2_1_1],
             fetcher: None,
@@ -794,10 +834,44 @@ impl Credentials2111Config {
     ) -> Self {
         Self {
             own_credentials,
+            token_a: std::sync::RwLock::default(),
             registered: std::sync::RwLock::new(std::collections::HashMap::new()),
             supported_versions,
             fetcher: Some(fetcher),
         }
+    }
+
+    /// Allow one registration with `token_a`, the specification's
+    /// `CREDENTIALS_TOKEN_A`, which you hand to the other party out of band.
+    ///
+    /// `POST /credentials` is refused unless it presents a Token A issued here.
+    /// A successful registration spends it; to register again after a
+    /// `DELETE`, issue a new one. An empty string is ignored.
+    pub fn issue_token_a(&self, token_a: impl Into<String>) {
+        let token_a = token_a.into();
+        if !token_a.is_empty() {
+            self.token_a
+                .write()
+                .expect("lock not poisoned")
+                .insert(token_a);
+        }
+    }
+
+    /// Withdraw a Token A. Returns `false` if it was not issued or already used.
+    pub fn revoke_token_a(&self, token_a: &str) -> bool {
+        self.token_a
+            .write()
+            .expect("lock not poisoned")
+            .remove(token_a)
+    }
+
+    /// `true` while `token` is an issued, unused Token A.
+    #[must_use]
+    pub fn is_token_a(&self, token: &str) -> bool {
+        self.token_a
+            .read()
+            .expect("lock not poisoned")
+            .contains(token)
     }
 
     /// Returns `true` if `token` belongs to a registered party.
@@ -982,6 +1056,8 @@ pub struct Registered230Party {
 pub struct Credentials230Config {
     /// The credentials this server returns on every successful request.
     pub own_credentials: Credentials230,
+    /// Issued, unused Token A values.
+    token_a: std::sync::RwLock<std::collections::HashSet<String>>,
     registered: std::sync::RwLock<std::collections::HashMap<String, Registered230Party>>,
     supported_versions: Vec<VersionNumber>,
     fetcher: Option<std::sync::Arc<dyn VersionFetcher>>,
@@ -1008,6 +1084,7 @@ impl Credentials230Config {
     pub fn new(own_credentials: Credentials230) -> Self {
         Self {
             own_credentials,
+            token_a: std::sync::RwLock::default(),
             registered: std::sync::RwLock::new(std::collections::HashMap::new()),
             supported_versions: vec![VersionNumber::V2_3_0],
             fetcher: None,
@@ -1025,10 +1102,44 @@ impl Credentials230Config {
     ) -> Self {
         Self {
             own_credentials,
+            token_a: std::sync::RwLock::default(),
             registered: std::sync::RwLock::new(std::collections::HashMap::new()),
             supported_versions,
             fetcher: Some(fetcher),
         }
+    }
+
+    /// Allow one registration with `token_a`, the specification's
+    /// `CREDENTIALS_TOKEN_A`, which you hand to the other party out of band.
+    ///
+    /// `POST /credentials` is refused unless it presents a Token A issued here.
+    /// A successful registration spends it; to register again after a
+    /// `DELETE`, issue a new one. An empty string is ignored.
+    pub fn issue_token_a(&self, token_a: impl Into<String>) {
+        let token_a = token_a.into();
+        if !token_a.is_empty() {
+            self.token_a
+                .write()
+                .expect("lock not poisoned")
+                .insert(token_a);
+        }
+    }
+
+    /// Withdraw a Token A. Returns `false` if it was not issued or already used.
+    pub fn revoke_token_a(&self, token_a: &str) -> bool {
+        self.token_a
+            .write()
+            .expect("lock not poisoned")
+            .remove(token_a)
+    }
+
+    /// `true` while `token` is an issued, unused Token A.
+    #[must_use]
+    pub fn is_token_a(&self, token: &str) -> bool {
+        self.token_a
+            .read()
+            .expect("lock not poisoned")
+            .contains(token)
     }
 
     /// Returns `true` if `token` belongs to a registered party.
@@ -6841,7 +6952,33 @@ pub mod http {
         }
     }
 
-    /// A fixed set of tokens, compared in constant time.
+    /// A credentials store as the verifier of the **versions** router: it admits
+    /// an issued Token A as well as a registered token, because a partner reads
+    /// `/versions` before it registers. The specification refuses Token A on
+    /// every other module, so give the module routers the store itself.
+    #[derive(Debug, Clone)]
+    pub struct HandshakeTokens<S>(pub Arc<S>);
+
+    impl TokenVerifier for HandshakeTokens<CredentialsConfig> {
+        fn verify(&self, token: &str) -> bool {
+            self.0.is_registered(token) || self.0.is_token_a(token)
+        }
+    }
+
+    impl TokenVerifier for HandshakeTokens<Credentials2111Config> {
+        fn verify(&self, token: &str) -> bool {
+            self.0.is_registered(token) || self.0.is_token_a(token)
+        }
+    }
+
+    impl TokenVerifier for HandshakeTokens<Credentials230Config> {
+        fn verify(&self, token: &str) -> bool {
+            self.0.is_registered(token) || self.0.is_token_a(token)
+        }
+    }
+
+    /// A fixed set of tokens. The comparison takes the same time whatever the
+    /// content; it can differ with the length of the tokens.
     ///
     /// For a server with a few known peers whose tokens come from configuration.
     /// Empty strings are dropped, so an empty set admits nobody. `Debug` prints
@@ -6938,7 +7075,43 @@ pub mod http {
     /// router's fallback, so an unauthenticated caller learns nothing about
     /// which paths exist.
     fn secure(router: Router, auth: Auth) -> Router {
-        router.layer(axum::middleware::from_fn_with_state(auth, require_token))
+        router
+            .layer(axum::middleware::from_fn(complete_next_link))
+            // Added last, so it runs first.
+            .layer(axum::middleware::from_fn_with_state(auth, require_token))
+    }
+
+    /// The handlers put the new `offset` and `limit` into the `rel="next"`
+    /// link. This keeps the path the client asked for (a host may nest the
+    /// router under a prefix) and the request's filters, which the
+    /// specification requires in the link (`transport_and_format.asciidoc`,
+    /// Pagination). The result is a relative reference (RFC 8288).
+    async fn complete_next_link(
+        axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+        request: axum::extract::Request,
+        next: axum::middleware::Next,
+    ) -> Response {
+        let mut response = next.run(request).await;
+        let link = response
+            .headers()
+            .get(axum::http::header::LINK)
+            .and_then(|value| value.to_str().ok())
+            .and_then(ocpi_types::transport::parse_next_link);
+        let Some((_, page)) = link.as_deref().and_then(|link| link.split_once('?')) else {
+            return response;
+        };
+        let filters = uri.query().unwrap_or_default().split('&').filter(|param| {
+            let name = param.split('=').next().unwrap_or_default();
+            // `<` and `>` would break the header's own syntax.
+            !param.is_empty() && !matches!(name, "offset" | "limit") && !param.contains(['<', '>'])
+        });
+        let query = filters.chain(page.split('&')).collect::<Vec<_>>().join("&");
+        if let Ok(value) = format!("<{}?{query}>; rel=\"next\"", uri.path()).parse() {
+            response
+                .headers_mut()
+                .insert(axum::http::header::LINK, value);
+        }
+        response
     }
 
     async fn require_token(
@@ -6972,22 +7145,28 @@ pub mod http {
             .into_response()
     }
 
-    /// `true` if the `Authorization` header value carries a token the verifier
-    /// accepts, as sent (2.1.1, 2.2) or Base64-decoded (2.2.1, 2.3.0).
-    fn token_admitted(verifier: &dyn TokenVerifier, header: &str) -> bool {
+    /// The tokens an `Authorization` header value may stand for: Base64-decoded
+    /// (2.2.1, 2.3.0) first, then as sent (2.1.1, 2.2). Empty for another
+    /// scheme or an empty token.
+    fn token_candidates(header: &str) -> Vec<String> {
         let Some(sent) = header.strip_prefix("Token ") else {
-            return false;
+            return Vec::new();
         };
         let sent = sent.trim();
         if sent.is_empty() {
-            return false;
+            return Vec::new();
         }
-        if let Some(decoded) = CredentialToken::from_header_value(header) {
-            if !decoded.as_str().is_empty() && verifier.verify(decoded.as_str()) {
-                return true;
-            }
-        }
-        verifier.verify(sent)
+        let decoded = CredentialToken::from_header_value(header)
+            .map(|token| token.as_str().to_owned())
+            .filter(|token| !token.is_empty());
+        decoded.into_iter().chain([sent.to_owned()]).collect()
+    }
+
+    /// `true` if the verifier accepts one of the forms of the token.
+    fn token_admitted(verifier: &dyn TokenVerifier, header: &str) -> bool {
+        token_candidates(header)
+            .iter()
+            .any(|token| verifier.verify(token))
     }
 
     // ── Versions ──────────────────────────────────────────────────────────────
@@ -7068,10 +7247,16 @@ pub mod http {
             .with_state(config)
     }
 
-    /// Extract and decode the Bearer token from `Authorization: Token <base64>`.
-    fn extract_token(headers: &HeaderMap) -> Option<String> {
-        let value = headers.get("Authorization")?.to_str().ok()?;
-        CredentialToken::from_header_value(value).map(|t| t.as_str().to_owned())
+    /// The token of a Credentials request: the form `known` recognises, else the
+    /// first one. `None` without a usable `Authorization` header.
+    fn bearer(headers: &HeaderMap, known: impl Fn(&str) -> bool) -> Option<String> {
+        let value = headers
+            .get(axum::http::header::AUTHORIZATION)?
+            .to_str()
+            .ok()?;
+        let candidates = token_candidates(value);
+        let recognised = candidates.iter().find(|t| known(t));
+        recognised.or_else(|| candidates.first()).cloned()
     }
 
     fn credentials_unauthorized() -> Response {
@@ -7118,7 +7303,7 @@ pub mod http {
         State(cfg): State<Arc<CredentialsConfig>>,
         headers: HeaderMap,
     ) -> Response {
-        let token = match extract_token(&headers) {
+        let token = match bearer(&headers, |t| cfg.is_registered(t)) {
             Some(t) => t,
             None => return credentials_unauthorized(),
         };
@@ -7133,10 +7318,19 @@ pub mod http {
         headers: HeaderMap,
         Json(body): Json<Credentials>,
     ) -> Response {
-        let token = match extract_token(&headers) {
-            Some(t) => t,
-            None => return credentials_unauthorized(),
+        let known = |t: &str| cfg.is_registered(t) || cfg.is_token_a(t);
+        let Some(token) = bearer(&headers, known) else {
+            return credentials_unauthorized();
         };
+        // A registered party posting again must use PUT. Anyone else needs a
+        // Token A this server issued: checked before the fetch-back, so a
+        // stranger cannot make the server request a URL of their choosing.
+        if cfg.is_registered(&token) {
+            return credentials_method_not_allowed("already registered");
+        }
+        if !cfg.is_token_a(&token) {
+            return credentials_unauthorized();
+        }
         // The registry is keyed by the issued Token C (`own_credentials.token`):
         // per spec §Registration the Sender switches to Token C for every
         // subsequent request, so that — not the bootstrap Token A bearer — is
@@ -7156,13 +7350,8 @@ pub mod http {
         // Register under the issued Token C, not the bootstrap Token A bearer.
         match cfg.register_with_endpoints(cfg.own_credentials.token.as_str(), body, endpoints) {
             Ok(()) => {
-                // Burn the single-use bootstrap Token A: per spec it "MAY no
-                // longer be used" once the Sender holds Token C. Guard against a
-                // misconfiguration where Token C equals the bearer, which would
-                // otherwise undo the registration just made.
-                if token.as_str() != cfg.own_credentials.token.as_str() {
-                    cfg.invalidate(token.as_str());
-                }
+                // Token A is single use.
+                cfg.revoke_token_a(&token);
                 Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response()
             }
             Err(ServerError::AlreadyRegistered) => {
@@ -7177,7 +7366,7 @@ pub mod http {
         headers: HeaderMap,
         Json(body): Json<Credentials>,
     ) -> Response {
-        let token = match extract_token(&headers) {
+        let token = match bearer(&headers, |t| cfg.is_registered(t)) {
             Some(t) => t,
             None => return credentials_unauthorized(),
         };
@@ -7204,7 +7393,7 @@ pub mod http {
         State(cfg): State<Arc<CredentialsConfig>>,
         headers: HeaderMap,
     ) -> Response {
-        let token = match extract_token(&headers) {
+        let token = match bearer(&headers, |t| cfg.is_registered(t)) {
             Some(t) => t,
             None => return credentials_unauthorized(),
         };
@@ -7281,7 +7470,7 @@ pub mod http {
         State(cfg): State<Arc<Credentials2111Config>>,
         headers: HeaderMap,
     ) -> Response {
-        let token = match extract_token(&headers) {
+        let token = match bearer(&headers, |t| cfg.is_registered(t)) {
             Some(t) => t,
             None => return credentials_2_1_1_unauthorized(),
         };
@@ -7296,10 +7485,19 @@ pub mod http {
         headers: HeaderMap,
         Json(body): Json<Credentials2111>,
     ) -> Response {
-        let token = match extract_token(&headers) {
-            Some(t) => t,
-            None => return credentials_2_1_1_unauthorized(),
+        let known = |t: &str| cfg.is_registered(t) || cfg.is_token_a(t);
+        let Some(token) = bearer(&headers, known) else {
+            return credentials_2_1_1_unauthorized();
         };
+        // A registered party posting again must use PUT. Anyone else needs a
+        // Token A this server issued: checked before the fetch-back, so a
+        // stranger cannot make the server request a URL of their choosing.
+        if cfg.is_registered(&token) {
+            return credentials_2_1_1_method_not_allowed("already registered");
+        }
+        if !cfg.is_token_a(&token) {
+            return credentials_2_1_1_unauthorized();
+        }
         // The registry is keyed by the issued Token C (`own_credentials.token`):
         // the Sender switches to Token C for every subsequent request, so that —
         // not the bootstrap Token A bearer — is what must authenticate
@@ -7316,12 +7514,8 @@ pub mod http {
         };
         match cfg.register_with_endpoints(cfg.own_credentials.token.as_str(), body, endpoints) {
             Ok(()) => {
-                // Burn the single-use bootstrap Token A once the Sender holds
-                // Token C. Guard against a misconfiguration where Token C equals
-                // the bearer, which would otherwise undo the registration.
-                if token.as_str() != cfg.own_credentials.token.as_str() {
-                    cfg.invalidate(token.as_str());
-                }
+                // Token A is single use.
+                cfg.revoke_token_a(&token);
                 Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response()
             }
             Err(ServerError::AlreadyRegistered) => {
@@ -7336,7 +7530,7 @@ pub mod http {
         headers: HeaderMap,
         Json(body): Json<Credentials2111>,
     ) -> Response {
-        let token = match extract_token(&headers) {
+        let token = match bearer(&headers, |t| cfg.is_registered(t)) {
             Some(t) => t,
             None => return credentials_2_1_1_unauthorized(),
         };
@@ -7364,7 +7558,7 @@ pub mod http {
         State(cfg): State<Arc<Credentials2111Config>>,
         headers: HeaderMap,
     ) -> Response {
-        let token = match extract_token(&headers) {
+        let token = match bearer(&headers, |t| cfg.is_registered(t)) {
             Some(t) => t,
             None => return credentials_2_1_1_unauthorized(),
         };
@@ -7446,7 +7640,7 @@ pub mod http {
         State(cfg): State<Arc<Credentials230Config>>,
         headers: HeaderMap,
     ) -> Response {
-        let token = match extract_token(&headers) {
+        let token = match bearer(&headers, |t| cfg.is_registered(t)) {
             Some(t) => t,
             None => return credentials_2_3_0_unauthorized(),
         };
@@ -7461,10 +7655,19 @@ pub mod http {
         headers: HeaderMap,
         Json(body): Json<Credentials230>,
     ) -> Response {
-        let token = match extract_token(&headers) {
-            Some(t) => t,
-            None => return credentials_2_3_0_unauthorized(),
+        let known = |t: &str| cfg.is_registered(t) || cfg.is_token_a(t);
+        let Some(token) = bearer(&headers, known) else {
+            return credentials_2_3_0_unauthorized();
         };
+        // A registered party posting again must use PUT. Anyone else needs a
+        // Token A this server issued: checked before the fetch-back, so a
+        // stranger cannot make the server request a URL of their choosing.
+        if cfg.is_registered(&token) {
+            return credentials_2_3_0_method_not_allowed("already registered");
+        }
+        if !cfg.is_token_a(&token) {
+            return credentials_2_3_0_unauthorized();
+        }
         // Keyed by the issued Token C (`own_credentials.token`): the Sender
         // switches to Token C for every subsequent request, so that — not the
         // bootstrap Token A bearer — must authenticate afterwards. Reject
@@ -7481,12 +7684,8 @@ pub mod http {
         };
         match cfg.register_with_endpoints(cfg.own_credentials.token.as_str(), body, endpoints) {
             Ok(()) => {
-                // Burn the single-use bootstrap Token A once the Sender holds
-                // Token C. Guard against a misconfiguration where Token C equals
-                // the bearer, which would otherwise undo the registration.
-                if token.as_str() != cfg.own_credentials.token.as_str() {
-                    cfg.invalidate(token.as_str());
-                }
+                // Token A is single use.
+                cfg.revoke_token_a(&token);
                 Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response()
             }
             Err(ServerError::AlreadyRegistered) => {
@@ -7501,7 +7700,7 @@ pub mod http {
         headers: HeaderMap,
         Json(body): Json<Credentials230>,
     ) -> Response {
-        let token = match extract_token(&headers) {
+        let token = match bearer(&headers, |t| cfg.is_registered(t)) {
             Some(t) => t,
             None => return credentials_2_3_0_unauthorized(),
         };
@@ -7527,7 +7726,7 @@ pub mod http {
         State(cfg): State<Arc<Credentials230Config>>,
         headers: HeaderMap,
     ) -> Response {
-        let token = match extract_token(&headers) {
+        let token = match bearer(&headers, |t| cfg.is_registered(t)) {
             Some(t) => t,
             None => return credentials_2_3_0_unauthorized(),
         };
@@ -11734,7 +11933,10 @@ pub mod http {
         // The server hands back Token C; the sender bootstraps with Token A and
         // offers its own Token B in the POST body (used only for the fetch-back).
         fn config() -> Arc<CredentialsConfig> {
-            Arc::new(CredentialsConfig::new(creds("TOKEN_C")))
+            let store = CredentialsConfig::new(creds("TOKEN_C"));
+            store.issue_token_a("TOKEN_A");
+            store.issue_token_a("TOKEN_A2");
+            Arc::new(store)
         }
 
         #[tokio::test]
@@ -11863,7 +12065,10 @@ pub mod http {
         }
 
         fn config() -> Arc<Credentials2111Config> {
-            Arc::new(Credentials2111Config::new(creds("TOKEN_C")))
+            let store = Credentials2111Config::new(creds("TOKEN_C"));
+            store.issue_token_a("TOKEN_A");
+            store.issue_token_a("TOKEN_A2");
+            Arc::new(store)
         }
 
         #[tokio::test]
@@ -12006,14 +12211,16 @@ pub mod http {
         }
 
         fn config_with_fetcher(fail: bool) -> Arc<Credentials2111Config> {
-            Arc::new(Credentials2111Config::new_with_fetcher(
+            let store = Credentials2111Config::new_with_fetcher(
                 creds("TOKEN_C"),
                 vec![VersionNumber::V2_1_1],
                 Arc::new(StubLegacyFetcher {
                     details: stub_details(),
                     fail,
                 }),
-            ))
+            );
+            store.issue_token_a("TOKEN_A");
+            Arc::new(store)
         }
 
         #[tokio::test]

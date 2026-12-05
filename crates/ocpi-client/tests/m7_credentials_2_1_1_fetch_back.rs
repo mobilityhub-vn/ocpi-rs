@@ -115,6 +115,7 @@ async fn m7_credentials_2_1_1_fetch_back_end_to_end() {
         vec![VersionNumber::V2_1_1],
         Arc::new(OcpiVersionFetcher::new()),
     ));
+    cfg.issue_token_a(TOKEN_A);
     serve(b_listener, credentials_2_1_1_router(cfg.clone()));
     let credentials_url = format!("{b_base}/credentials");
 
@@ -170,6 +171,7 @@ async fn m7_credentials_2_1_1_fetch_back_unreachable_party_is_3001() {
         vec![VersionNumber::V2_1_1],
         Arc::new(OcpiVersionFetcher::new()),
     ));
+    cfg.issue_token_a(TOKEN_A);
     serve(b_listener, credentials_2_1_1_router(cfg.clone()));
     let credentials_url = format!("{b_base}/credentials");
 

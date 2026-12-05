@@ -137,6 +137,7 @@ async fn m2_registration_bootstrap_end_to_end() {
         vec![VersionNumber::V2_2_1],
         Arc::new(OcpiVersionFetcher::new()),
     ));
+    cred_cfg.issue_token_a(TOKEN_A);
     let b_router = versions_router(
         versions_config(&b_base),
         ocpi_server::http::Auth::disabled(),

@@ -143,6 +143,7 @@ async fn m8_credentials_2_3_0_hub_registration_preserves_hub_party_id() {
         vec![VersionNumber::V2_3_0],
         Arc::new(OcpiVersionFetcher::new()),
     ));
+    cred_cfg.issue_token_a(TOKEN_A);
     let b_router = versions_router(
         versions_config(&b_base),
         ocpi_server::http::Auth::disabled(),

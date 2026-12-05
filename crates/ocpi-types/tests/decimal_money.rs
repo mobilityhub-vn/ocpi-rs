@@ -111,3 +111,28 @@ fn a_tax_breakdown_sums_to_the_cent() {
     let again: Price230 = serde_json::from_str(&serde_json::to_string(&parsed).unwrap()).unwrap();
     assert_eq!(again, parsed);
 }
+
+#[test]
+fn the_way_a_peer_writes_a_number_does_not_change_its_value() {
+    // Padding zeros push the digit string past 2^53, and a large exponent is
+    // outside the exact powers of ten: both need correctly rounded parsing.
+    for (written, value) in [
+        ("1234567890.12345000", "1234567890.12345"),
+        ("999999999999999.000000", "999999999999999"),
+        ("0.100000000000000000000", "0.1"),
+        ("4.84000000000000000000", "4.84"),
+        ("1.5e-23", "0.000000000000000000000015"),
+        ("123456789012345e-27", "0.000000000000123456789012345"),
+    ] {
+        let parsed = price(&format!(r#"{{"excl_vat":{written}}}"#));
+        let expected: Decimal = value.parse().expect(value);
+        assert_eq!(parsed.excl_vat, expected, "{written}");
+    }
+    // Every padded form of many four-decimal amounts.
+    for step in 0..20_000_i64 {
+        let amount = Decimal::new(step * 4_999_999_999 + step, 4);
+        let written = format!("{amount}00000000");
+        let parsed = price(&format!(r#"{{"excl_vat":{written}}}"#));
+        assert_eq!(parsed.excl_vat, amount, "{written}");
+    }
+}

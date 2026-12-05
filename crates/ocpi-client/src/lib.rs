@@ -328,7 +328,7 @@ async fn stored_at(response: reqwest::Response) -> Result<String, ClientError> {
 /// By default the token is Base64-encoded per OCPI 2.2.1 §4.1.1.
 /// Set `compat_raw_token = true` (via [`Self::with_compat_raw_token`]) to send
 /// the raw token instead, for interoperability with OCPI 2.1.1/2.2 peers.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OcpiClient {
     base_url: Url,
     token: String,
@@ -344,6 +344,18 @@ pub struct OcpiClient {
     /// **Never** sent on configuration modules (Versions, Credentials,
     /// HubClientInfo). Per `transport_and_format.asciidoc` §Request Headers.
     routing: OcpiRoutingHeaders,
+}
+
+/// Never prints the token, so it does not reach a log.
+impl std::fmt::Debug for OcpiClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OcpiClient")
+            .field("base_url", &self.base_url)
+            .field("token", &"***")
+            .field("compat_raw_token", &self.compat_raw_token)
+            .field("routing", &self.routing)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Attach OCPI functional-module routing headers to a request builder.
