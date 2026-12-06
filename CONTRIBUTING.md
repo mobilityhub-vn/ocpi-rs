@@ -7,8 +7,8 @@ single owner. Human contributions are welcome and reviewed manually.
 ## Development setup
 
 ```bash
-rustup toolchain install stable          # MSRV is 1.82
-git clone https://github.com/EVLinked/ocpi-rs && cd ocpi-rs
+rustup toolchain install stable          # MSRV is 1.86
+git clone https://github.com/mobilityhub-vn/ocpi-rs && cd ocpi-rs
 cargo build --workspace
 ```
 
@@ -47,8 +47,8 @@ This project follows an **owner-trust** model. The owner is
 
 - **Owner / nightly-bot PRs**: automatically marked **ready for review** and
   labelled `ready-for-review` once opened. Required status checks — `fmt`,
-  `clippy`, `test (stable)`, `doc`, `deny`, `audit`, `guardrails` — still gate
-  the merge, but the owner reviews and merges manually. **No auto-merge.**
+  `clippy`, `test (stable)`, `doc`, `deny`, `audit`, `guardrails`, `package` —
+  still gate the merge, but the owner reviews and merges manually. **No auto-merge.**
 - **Everyone else's PRs**: CI runs and the PR is labelled `needs-review`. The
   owner reviews and merges manually. A bot comment will say a maintainer will review.
 - **Risky diffs** (touching `.github/`, dependencies, `LICENSE`, release config,
@@ -56,6 +56,8 @@ This project follows an **owner-trust** model. The owner is
 
 `main` is protected: no direct pushes, required status checks must pass, and the
 branch must be up to date before merge.
+
+Releases follow [RELEASING.md](RELEASING.md).
 
 ## The nightly routine
 

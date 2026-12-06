@@ -45,8 +45,10 @@
 #![warn(missing_docs)]
 
 pub mod common;
+pub mod decimal;
 pub mod envelope;
 pub mod error;
+pub mod open_enum;
 pub mod status;
 pub mod transport;
 pub mod version;
@@ -63,6 +65,7 @@ pub use common::{
 };
 pub use envelope::{OcpiPaged, OcpiResponse};
 pub use error::OcpiError;
+pub use open_enum::OpenEnum;
 pub use status::OcpiStatusCode;
 pub use v2_2_1::{
     ActiveChargingProfile, ActiveChargingProfileResult, AdditionalGeoLocation, AllowedType,
@@ -85,5 +88,7 @@ pub use version::{Endpoint, InterfaceRole, ModuleID, Version, VersionDetails, Ve
 // Re-export common third-party types so downstream crates can use them
 // without declaring direct dependencies on these packages.
 pub use chrono::{self, DateTime, Utc};
+// The type of every money amount and tax rate (see [`decimal`]).
+pub use rust_decimal::{self, Decimal};
 pub use serde;
 pub use serde_json;

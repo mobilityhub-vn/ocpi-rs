@@ -13,28 +13,36 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2021"
 rust-version = "1.86"
 authors = ["ocpi-rs contributors"]
 license = "MIT"
-repository = "https://github.com/EVLinked/ocpi-rs"
-homepage = "https://github.com/EVLinked/ocpi-rs"
-description = "A modern, production-grade OCPI (Open Charge Point Interface) implementation in Rust"
+repository = "https://github.com/mobilityhub-vn/ocpi-rs"
+homepage = "https://github.com/mobilityhub-vn/ocpi-rs"
+description = "OCPI (Open Charge Point Interface) in Rust: typed models, an async client and server routers"
 keywords = ["ocpi", "ev", "charging", "roaming", "emsp"]
 categories = ["network-programming", "web-programming", "api-bindings"]
 
 [workspace.dependencies]
-# Internal crates
-ocpi-types = { version = "0.0.0", path = "crates/ocpi-types" }
-ocpi-client = { version = "0.0.0", path = "crates/ocpi-client" }
-ocpi-server = { version = "0.0.0", path = "crates/ocpi-server" }
+# Internal crates. The packages are `mobilityhub-ocpi-*` (the plain names are
+# taken or generic on crates.io); each library keeps the import name `ocpi_*`.
+mobilityhub-ocpi-types = { version = "0.1.0", path = "crates/ocpi-types" }
+mobilityhub-ocpi-client = { version = "0.1.0", path = "crates/ocpi-client" }
+mobilityhub-ocpi-server = { version = "0.1.0", path = "crates/ocpi-server" }
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+# `float_roundtrip`: a JSON number is parsed to the nearest double. Without it
+# an amount written with padding zeros can come out one unit off (see the
+# `decimal` module of ocpi-types).
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 chrono = { version = "0.4", features = ["serde"] }
 base64 = "0.22"
+# Exact decimals for money. Its own `serde` feature stays off on purpose: a
+# money field without this crate's adapter then fails to compile instead of
+# going out as a string.
+rust_decimal = { version = "1.36", default-features = false, features = ["std"] }
 
 # Error handling
 thiserror = "2.0"
@@ -45,6 +53,12 @@ url = "2.5"
 
 # Server
 axum = "0.8"
+# Constant-time token comparison for the server's `StaticTokens` verifier.
+subtle = "2.6"
+# Randomness for the Token C the credentials routers issue.
+getrandom = "0.3"
+# Drives the routers in tests without opening a socket.
+tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 # CLI

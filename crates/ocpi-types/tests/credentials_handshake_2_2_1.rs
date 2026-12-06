@@ -2,10 +2,9 @@
 //! (the *Token A → B → C* exchange), driven entirely through the public
 //! `ocpi-types` crate-root API.
 //!
-//! This test serves two purposes for the downstream hub (`charge-hub`, issue
-//! #67):
+//! This test serves two purposes for a consumer of the crate (issue #67):
 //!
-//! 1. **Importability** — every type the hub needs to drive the handshake is
+//! 1. **Importability** — every type needed to drive the handshake is
 //!    imported here from the crate root (`ocpi_types::…`), not from the
 //!    version-namespaced module path. If a re-export regresses, this test
 //!    stops compiling.
@@ -20,7 +19,7 @@
 //! Spec: `specs/ocpi/2.2.1/credentials.asciidoc` — *Registration* and
 //! *Credentials object*.
 
-// All imports come from the crate root — this is the surface the hub consumes.
+// All imports come from the crate root — this is the surface a consumer imports.
 use ocpi_types::{
     BusinessDetails, CiString2, CiString3, Credentials, CredentialsRole, Image, OcpiResponse,
     OcpiStatusCode, Role, Url,
@@ -156,7 +155,7 @@ fn step_delete_returns_empty_success_envelope() {
 }
 
 /// A role's `business_details` may carry a logo `Image`. Exercise that path
-/// through the crate-root `Image` re-export so the hub can build rich roles.
+/// through the crate-root `Image` re-export so a consumer can build rich roles.
 #[test]
 fn role_with_logo_image_roundtrips() {
     let role = CredentialsRole {

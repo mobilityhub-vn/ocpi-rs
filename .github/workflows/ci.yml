@@ -60,7 +60,8 @@ jobs:
         with:
           key: ${{ matrix.toolchain }}
       - run: cargo build --workspace --all-targets --all-features
-      - run: cargo test --workspace --all-features
+      # --no-fail-fast: one run reports every failing test binary.
+      - run: cargo test --workspace --all-features --no-fail-fast
 
   doc:
     name: doc
@@ -113,3 +114,20 @@ jobs:
         with:
           name: coverage-lcov
           path: lcov.info
+
+  # Packages and verifies the four crates exactly as `cargo publish` would,
+  # without uploading (no token needed). Catches a file outside a crate
+  # directory, a path dependency without a version and the like (RELEASING.md).
+  package:
+    name: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - run: >-
+          cargo publish --dry-run --all-features
+          -p mobilityhub-ocpi-types -p mobilityhub-ocpi-server
+          -p mobilityhub-ocpi-client -p mobilityhub-ocpi-cli

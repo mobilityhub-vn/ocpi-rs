@@ -28,6 +28,7 @@
 //!
 //! Spec: OCPI 2.3.0 — *CDRs* module (`specs/ocpi/2.3.0/mod_cdrs.asciidoc`).
 
+use rust_decimal::dec;
 use std::sync::Arc;
 
 use ocpi_client::{ClientError, OcpiClient};
@@ -148,7 +149,10 @@ async fn m8_cdrs_2_3_0_post_get_list_round_trip() {
         store.store(make_cdr(id, ts));
     }
     let (listener, base) = bind().await;
-    serve(listener, cdrs_2_3_0_router(store));
+    serve(
+        listener,
+        cdrs_2_3_0_router(store, ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
     let cdrs_url = format!("{base}/cdrs");
@@ -163,7 +167,7 @@ async fn m8_cdrs_2_3_0_post_get_list_round_trip() {
     assert_eq!(cdr.auth_method, AuthMethod::Whitelist);
     assert_eq!(cdr.currency, "CAD");
     // The tax detail — the whole reason the 2.3.0 CDR exists — is intact.
-    assert_eq!(cdr.total_cost.before_taxes, 2.00);
+    assert_eq!(cdr.total_cost.before_taxes, dec!(2.00));
     assert_eq!(cdr.total_cost.taxes.len(), 2);
     assert_eq!(cdr.total_cost.taxes[0].name, "GST");
     assert_eq!(cdr.total_cost.taxes[1].name, "QST");
@@ -219,7 +223,10 @@ async fn m8_cdrs_2_3_0_post_get_list_round_trip() {
 async fn m8_cdrs_2_3_0_rejects_total_cost_without_before_taxes() {
     let store = Arc::new(Cdrs230Config::new(BASE_URL));
     let (listener, base) = bind().await;
-    serve(listener, cdrs_2_3_0_router(store));
+    serve(
+        listener,
+        cdrs_2_3_0_router(store, ocpi_server::http::Auth::disabled()),
+    );
 
     // A CDR body whose `total_cost` is `{}` — the required `before_taxes` is
     // absent. Serde must reject it at the `Json` extractor.

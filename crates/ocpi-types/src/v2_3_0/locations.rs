@@ -39,6 +39,7 @@ use crate::common::{
     BusinessDetails, CiString2, CiString25, CiString3, CiString36, DisplayText, EnergyMix,
     GeoLocation, Image, Url,
 };
+use crate::open_enum::OpenEnum;
 use crate::v2_2_1::{
     AdditionalGeoLocation, Capability, ConnectorFormat, ConnectorType, Facility, Hours,
     ParkingRestriction, ParkingType, PowerType, PublishTokenType, Status, StatusSchedule,
@@ -56,6 +57,7 @@ use crate::v2_2_1::{
 /// Spec: `specs/ocpi/2.3.0/mod_locations.asciidoc` — VehicleType enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum VehicleType {
     /// A motorcycle (UNECE L).
     Motorcycle,
@@ -85,6 +87,7 @@ pub enum VehicleType {
 /// Spec: `specs/ocpi/2.3.0/mod_locations.asciidoc` — ParkingDirection enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum ParkingDirection {
     /// Parking parallel to the approach roadway.
     Parallel,
@@ -114,7 +117,7 @@ pub struct Parking {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub physical_reference: Option<String>,
     /// The vehicle types the parking is designed to accommodate (at least one).
-    pub vehicle_types: Vec<VehicleType>,
+    pub vehicle_types: Vec<OpenEnum<VehicleType>>,
     /// Maximum vehicle weight, in kilograms.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub max_vehicle_weight: Option<f64>,
@@ -186,6 +189,7 @@ pub struct Parking {
 /// Spec: `specs/ocpi/2.3.0/mod_locations.asciidoc` — ConnectorCapability enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum ConnectorCapability {
     /// Authentication of the Driver using a contract certificate stored in the
     /// vehicle according to ISO 15118-2.
@@ -204,6 +208,7 @@ pub enum ConnectorCapability {
 /// Spec: `specs/ocpi/2.3.0/mod_locations.asciidoc` — EVSEPosition enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum EvsePosition {
     /// The EVSE is to the left of the vehicle when parked.
     Left,
@@ -247,7 +252,7 @@ pub struct Connector {
     /// Connector identifier within the EVSE (unique per EVSE, not globally).
     pub id: CiString36,
     /// Plug/socket standard.
-    pub standard: ConnectorType,
+    pub standard: OpenEnum<ConnectorType>,
     /// Socket or cable format.
     pub format: ConnectorFormat,
     /// AC or DC power type.
@@ -268,7 +273,7 @@ pub struct Connector {
     /// Functionalities this connector supports (OCPI 2.3.0 addition — the ISO
     /// 15118 Plug-and-Charge flags).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub capabilities: Vec<ConnectorCapability>,
+    pub capabilities: Vec<OpenEnum<ConnectorCapability>>,
     /// Last update timestamp (UTC).
     pub last_updated: DateTime<Utc>,
 }
@@ -299,7 +304,7 @@ pub struct Evse {
     pub status_schedule: Vec<StatusSchedule>,
     /// EVSE capabilities.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub capabilities: Vec<Capability>,
+    pub capabilities: Vec<OpenEnum<Capability>>,
     /// Connectors on this EVSE (at least one required).
     pub connectors: Vec<Connector>,
     /// Floor level in a garage (e.g. `"-1"`, `"2"`).
@@ -316,7 +321,7 @@ pub struct Evse {
     pub directions: Vec<DisplayText>,
     /// Parking restrictions at this EVSE.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub parking_restrictions: Vec<ParkingRestriction>,
+    pub parking_restrictions: Vec<OpenEnum<ParkingRestriction>>,
     /// References to the parking space(s) usable by vehicles charging at this
     /// EVSE (OCPI 2.3.0 addition).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -378,7 +383,7 @@ pub struct Location {
     pub related_locations: Vec<AdditionalGeoLocation>,
     /// General parking type at the charge point location.
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub parking_type: Option<ParkingType>,
+    pub parking_type: Option<OpenEnum<ParkingType>>,
     /// EVSEs at this location.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evses: Vec<Evse>,
@@ -400,7 +405,7 @@ pub struct Location {
     pub owner: Option<BusinessDetails>,
     /// Facilities this location belongs to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub facilities: Vec<Facility>,
+    pub facilities: Vec<OpenEnum<Facility>>,
     /// IANA timezone string (e.g. `"Europe/Amsterdam"`).
     pub time_zone: String,
     /// Opening hours of the location.
@@ -482,7 +487,10 @@ mod tests {
             "reservation_required": false
         }"#;
         let parking: Parking = serde_json::from_str(json).unwrap();
-        assert_eq!(parking.vehicle_types, vec![VehicleType::PersonalVehicle]);
+        assert_eq!(
+            parking.vehicle_types,
+            vec![VehicleType::PersonalVehicle.into()]
+        );
         assert!(!parking.restricted_to_type);
         assert!(parking.direction.is_none());
 
@@ -561,7 +569,10 @@ mod tests {
         assert_eq!(loc.parking_places.len(), 1);
         assert_eq!(
             loc.parking_places[0].vehicle_types,
-            vec![VehicleType::PersonalVehicle, VehicleType::Disabled]
+            vec![
+                VehicleType::PersonalVehicle.into(),
+                VehicleType::Disabled.into()
+            ]
         );
         assert_eq!(loc.help_phone.as_ref().unwrap().as_str(), "+31201234567");
 
@@ -683,8 +694,8 @@ mod tests {
         assert_eq!(
             conn.capabilities,
             vec![
-                ConnectorCapability::Iso1511802PlugAndCharge,
-                ConnectorCapability::Iso1511820PlugAndCharge,
+                ConnectorCapability::Iso1511802PlugAndCharge.into(),
+                ConnectorCapability::Iso1511820PlugAndCharge.into(),
             ]
         );
         // Round-trips back to the same value.
@@ -699,7 +710,7 @@ mod tests {
         // 2.2.1 peer — the new field must not appear.
         let conn = Connector {
             id: CiString36::try_from("1").unwrap(),
-            standard: ConnectorType::Iec62196T2,
+            standard: ConnectorType::Iec62196T2.into(),
             format: ConnectorFormat::Socket,
             power_type: PowerType::Ac3Phase,
             max_voltage: 400,
@@ -747,7 +758,7 @@ mod tests {
         // The forked connector's 15118 flag survives round-trip through the EVSE.
         assert_eq!(
             evse.connectors[0].capabilities,
-            vec![ConnectorCapability::Iso1511802PlugAndCharge]
+            vec![ConnectorCapability::Iso1511802PlugAndCharge.into()]
         );
         let reparsed: Evse = serde_json::from_str(&serde_json::to_string(&evse).unwrap()).unwrap();
         assert_eq!(reparsed, evse);
@@ -787,8 +798,8 @@ mod tests {
 
     #[test]
     fn unknown_connector_capability_is_rejected() {
-        // A value outside the strict enum is rejected on deserialize (the
-        // OpenEnum forward-compat policy is tracked in #184).
+        // The bare enum lists the known values. A field holds it as
+        // `OpenEnum<ConnectorCapability>`, which keeps any other string.
         let json = r#""ISO_15118_99_PLUG_AND_CHARGE""#;
         assert!(serde_json::from_str::<ConnectorCapability>(json).is_err());
     }

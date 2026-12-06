@@ -18,6 +18,7 @@
 //! The test asserts those delta fields survive the round-trip on the wire
 //! instead of being coerced through the VAT-only 2.2.1 shape.
 
+use rust_decimal::dec;
 use std::sync::Arc;
 
 use ocpi_client::OcpiClient;
@@ -45,18 +46,18 @@ fn na_tariff(id: &str, ts: DateTime<Utc>) -> Tariff {
         tariff_alt_text: vec![],
         tariff_alt_url: None,
         min_price: Some(PriceLimit {
-            before_taxes: 0.5,
-            after_taxes: Some(0.55),
+            before_taxes: dec!(0.5),
+            after_taxes: Some(dec!(0.55)),
         }),
         max_price: Some(PriceLimit {
-            before_taxes: 10.0,
+            before_taxes: dec!(10.0),
             after_taxes: None,
         }),
-        preauthorize_amount: Some(25.0),
+        preauthorize_amount: Some(dec!(25.0)),
         elements: vec![TariffElement {
             price_components: vec![PriceComponent {
                 component_type: TariffDimensionType::Energy,
-                price: 0.25,
+                price: dec!(0.25),
                 vat: None,
                 step_size: 1,
             }],
@@ -100,7 +101,10 @@ async fn m8_tariffs_2_3_0_get_list_put_delete_round_trip() {
         cfg.put("CA", "EXA", &id, na_tariff(&id, at(i)));
     }
     let (listener, base) = bind().await;
-    serve(listener, tariffs_2_3_0_router(cfg.clone()));
+    serve(
+        listener,
+        tariffs_2_3_0_router(cfg.clone(), ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), "tok");
     let tariffs_url = format!("{base}/tariffs");
@@ -118,11 +122,14 @@ async fn m8_tariffs_2_3_0_get_list_put_delete_round_trip() {
         TaxIncluded::No,
         "tax_included stance must survive the round-trip"
     );
-    assert_eq!(got.min_price.as_ref().unwrap().before_taxes, 0.5);
-    assert_eq!(got.min_price.as_ref().unwrap().after_taxes, Some(0.55));
-    assert_eq!(got.max_price.as_ref().unwrap().before_taxes, 10.0);
+    assert_eq!(got.min_price.as_ref().unwrap().before_taxes, dec!(0.5));
+    assert_eq!(
+        got.min_price.as_ref().unwrap().after_taxes,
+        Some(dec!(0.55))
+    );
+    assert_eq!(got.max_price.as_ref().unwrap().before_taxes, dec!(10.0));
     assert_eq!(got.max_price.as_ref().unwrap().after_taxes, None);
-    assert_eq!(got.preauthorize_amount, Some(25.0));
+    assert_eq!(got.preauthorize_amount, Some(dec!(25.0)));
     // North-American convention leaves the per-component VAT empty.
     assert!(got.elements[0].price_components[0].vat.is_none());
 

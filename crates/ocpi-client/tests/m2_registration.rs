@@ -115,7 +115,13 @@ fn serve(listener: tokio::net::TcpListener, router: axum::Router) {
 async fn m2_registration_bootstrap_end_to_end() {
     // ── Party A (eMSP): answers B's fetch-back over its /versions. ──────────
     let (a_listener, a_base) = bind().await;
-    serve(a_listener, versions_router(versions_config(&a_base)));
+    serve(
+        a_listener,
+        versions_router(
+            versions_config(&a_base),
+            ocpi_server::http::Auth::disabled(),
+        ),
+    );
 
     // ── Party B (CPO): versions + credentials with fetch-back enabled. ──────
     let (b_listener, b_base) = bind().await;
@@ -131,7 +137,12 @@ async fn m2_registration_bootstrap_end_to_end() {
         vec![VersionNumber::V2_2_1],
         Arc::new(OcpiVersionFetcher::new()),
     ));
-    let b_router = versions_router(versions_config(&b_base)).merge(credentials_router(cred_cfg));
+    cred_cfg.issue_token_a(TOKEN_A);
+    let b_router = versions_router(
+        versions_config(&b_base),
+        ocpi_server::http::Auth::disabled(),
+    )
+    .merge(credentials_router(cred_cfg));
     serve(b_listener, b_router);
 
     // ── Step 1: version negotiation (GET /versions, GET /versions/2.2.1). ───
@@ -164,8 +175,11 @@ async fn m2_registration_bootstrap_end_to_end() {
         .await
         .expect("registration should succeed after fetch-back");
 
-    assert_eq!(exchanged, b_credentials, "B returns its own credentials");
-    assert_eq!(exchanged.token, TOKEN_C, "B hands back Token C");
+    assert_eq!(
+        exchanged.url, b_credentials.url,
+        "B returns its own credentials"
+    );
+    assert_ne!(exchanged.token, TOKEN_C, "B issues a fresh Token C");
     assert_ne!(
         exchanged.token, TOKEN_A,
         "the exchanged token must differ from the bootstrap token A"
@@ -178,12 +192,15 @@ async fn m2_registration_bootstrap_end_to_end() {
     // be used". The eMSP models this by building a fresh client bearing Token C
     // (the token has no setter — it is fixed at construction, mirroring a real
     // client that re-derives its auth from the freshly exchanged credentials).
-    let client_c = OcpiClient::new(url::Url::parse(&format!("{b_base}/")).unwrap(), TOKEN_C);
+    let client_c = OcpiClient::new(
+        url::Url::parse(&format!("{b_base}/")).unwrap(),
+        exchanged.token.clone(),
+    );
     let fetched = client_c
         .get_credentials(&credentials_url)
         .await
         .expect("GET /credentials with Token C should return 200");
-    assert_eq!(fetched, b_credentials, "GET echoes B's own credentials");
+    assert_eq!(fetched, exchanged, "GET echoes B's credentials and Token C");
 
     // The bootstrap Token A is burned: a GET presenting it must be rejected.
     let stale = client.get_credentials(&credentials_url).await;

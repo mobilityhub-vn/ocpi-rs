@@ -72,7 +72,10 @@ async fn sender_put_active_profile_round_trips() {
     let (listener, base) = bind().await;
     serve(
         listener,
-        charging_profiles_sender_router(Arc::new(ChargingProfilesConfig::new())),
+        charging_profiles_sender_router(
+            Arc::new(ChargingProfilesConfig::new()),
+            ocpi_server::http::Auth::disabled(),
+        ),
     );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
@@ -97,7 +100,10 @@ async fn sender_put_rejected_by_receiver_router() {
     let (listener, base) = bind().await;
     serve(
         listener,
-        charging_profiles_router(Arc::new(ChargingProfilesConfig::new())),
+        charging_profiles_router(
+            Arc::new(ChargingProfilesConfig::new()),
+            ocpi_server::http::Auth::disabled(),
+        ),
     );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
