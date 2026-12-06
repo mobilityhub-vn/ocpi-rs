@@ -15,6 +15,9 @@ Commands over a versioned REST/JSON API with a token-based credentials handshake
 `ocpi-rs` covers OCPI **2.1.1, 2.2, 2.2.1 and 2.3.0**. A 2.0-only partner is recognised and refused
 with `UnsupportedVersion`; 3.0 is recognised, not implemented.
 
+**Status: before 1.0.** The API can still change between minor releases. Read
+[Known limitations](#known-limitations) before you rely on it.
+
 ## Crates
 
 | Package on crates.io | Import as | What it is |
@@ -26,9 +29,9 @@ with `UnsupportedVersion`; 3.0 is recognised, not implemented.
 
 ```toml
 [dependencies]
-mobilityhub-ocpi-types = "1.0"
-mobilityhub-ocpi-client = "1.0"
-mobilityhub-ocpi-server = { version = "1.0", features = ["axum"] }
+mobilityhub-ocpi-types = "0.1"
+mobilityhub-ocpi-client = "0.1"
+mobilityhub-ocpi-server = { version = "0.1", features = ["axum"] }
 ```
 
 ## Client
@@ -133,14 +136,16 @@ Legend: ☐ planned · ◑ in progress · ☑ done
   them against the page URL (RFC 3986), as this one does.
 - Unknown JSON fields are ignored, not preserved: relaying an object drops a partner's extensions (#271).
 - In 2.3.0, `TokenType`, `CommandType`, `ImageCategory` and `EnvironmentalImpactCategory` stay closed.
-- Timestamps use `chrono`, which is marked unmaintained (RUSTSEC-2026-0543). It is part of the 1.x
-  API and will be replaced in a major version.
+- Timestamps use `chrono`, which is marked unmaintained (RUSTSEC-2026-0543). It is part of the public
+  API, so replacing it will be a breaking release.
 
 ## Compatibility
 
-Semantic versioning applies from 1.0.0. Public enums are `#[non_exhaustive]`, so match them with a
-wildcard arm. The structs of a version module follow that version of the specification and are built
-field by field; a new version of OCPI gets a new module. The minimum Rust version is 1.86.
+Until 1.0.0, a breaking change raises the minor version (0.2.0) and anything else the patch version
+(0.1.1), so a `"0.1"` requirement does not pull in a breaking change. Public enums are
+`#[non_exhaustive]`, so match them with a wildcard arm. The structs of a version module follow that
+version of the specification and are built field by field; a new version of OCPI gets a new module.
+The minimum Rust version is 1.86.
 
 ## Command line
 

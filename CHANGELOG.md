@@ -6,9 +6,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-06
+## [0.1.0] - 2026-12-06
 
-First release. Published on crates.io as `mobilityhub-ocpi-types`, `mobilityhub-ocpi-client`,
+First release, before 1.0: the API can still change between minor versions. Published on crates.io as `mobilityhub-ocpi-types`, `mobilityhub-ocpi-client`,
 `mobilityhub-ocpi-server` and `mobilityhub-ocpi-cli`; code imports `ocpi_types`, `ocpi_client` and
 `ocpi_server`.
 
@@ -67,7 +67,7 @@ For anyone who used the repository before this release (it had no tags):
   for the next registration.
 - `url` 2.5.9 (RUSTSEC-2026-0592) and `quinn-udp` 0.5.16 (RUSTSEC-2026-0538); `pin-project-lite`
   moved off a yanked version.
-- Known: `chrono` is marked unmaintained (RUSTSEC-2026-0543) and stays in the 1.x API.
+- Known: `chrono` is marked unmaintained (RUSTSEC-2026-0543) and stays in the public API for now.
 
-[Unreleased]: https://github.com/mobilityhub-vn/ocpi-rs/compare/v1.0.0...HEAD
-[1.0.0]: https://github.com/mobilityhub-vn/ocpi-rs/releases/tag/v1.0.0
+[Unreleased]: https://github.com/mobilityhub-vn/ocpi-rs/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/mobilityhub-vn/ocpi-rs/releases/tag/v0.1.0

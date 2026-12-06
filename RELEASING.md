@@ -66,9 +66,10 @@ All crates take their version from `[workspace.package]` in the root `Cargo.toml
 `ocpi-types` and `ocpi` on crates.io belong to unrelated projects, so the packages carry the
 organization's prefix.
 
-## Compatibility rules for 1.x
+## Compatibility rules
 
-- Public enums are `#[non_exhaustive]`: a new variant is a minor change.
+- Before 1.0.0, a breaking change raises the minor version and anything else the patch version.
+- Public enums are `#[non_exhaustive]`: a new variant is not a breaking change.
 - Structs of a version module are not: adding a public field is a breaking change. A new version of OCPI
   gets a new module.
 - `chrono` and `rust_decimal` types are part of the public API.

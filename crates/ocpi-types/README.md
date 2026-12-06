@@ -6,8 +6,10 @@ negotiation, and one module per OCPI version (2.1.1, 2.2, 2.2.1, 2.3.0). Money i
 
 ```toml
 [dependencies]
-mobilityhub-ocpi-types = "1.0"
+mobilityhub-ocpi-types = "0.1"
 ```
+
+Before 1.0: the API can still change between minor releases.
 
 The package is `mobilityhub-ocpi-types`; the code imports it as `ocpi_types`.
 

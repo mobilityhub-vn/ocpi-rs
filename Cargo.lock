@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "mobilityhub-ocpi-cli"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "clap",
  "mobilityhub-ocpi-client",
@@ -742,7 +742,7 @@ dependencies = [
 
 [[package]]
 name = "mobilityhub-ocpi-client"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "axum",
  "mobilityhub-ocpi-server",
@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "mobilityhub-ocpi-server"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "axum",
  "getrandom 0.3.4",
@@ -771,7 +771,7 @@ dependencies = [
 
 [[package]]
 name = "mobilityhub-ocpi-types"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "base64",
  "chrono",

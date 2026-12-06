@@ -2,13 +2,13 @@
 
 ## Supported versions
 
-Security fixes are released for the latest 1.x version. They cover the
+Security fixes are released for the latest 0.x version. They cover the
 `mobilityhub-ocpi-types`, `mobilityhub-ocpi-client`, `mobilityhub-ocpi-server`
 and `mobilityhub-ocpi-cli` packages.
 
 | Version | Supported |
 |---|---|
-| latest 1.x release and `main` | ✅ |
+| latest 0.x release and `main` | ✅ |
 | older releases | ❌ |
 
 ## Reporting a vulnerability
