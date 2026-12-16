@@ -38,10 +38,75 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::common::{CiString2, CiString3, CiString36, CiString39};
-use crate::v2_2_1::{AuthMethod, CdrLocation, CdrToken, ChargingPeriod, SignedData};
+use crate::common::{CiString2, CiString3, CiString36, CiString39, CiString48, GeoLocation};
+use crate::open_enum::OpenEnum;
+use crate::v2_2_1::{
+    AuthMethod, CdrToken, ChargingPeriod, ConnectorFormat, ConnectorType, PowerType, SignedData,
+};
 
 use super::{Price, Tariff};
+
+/// The 2.3.0 CDR location snapshot.
+///
+/// The same fields as 2.2.1, with `connector_standard` open: 2.3.0 allows a
+/// connector type this crate does not know (see [`OpenEnum`]).
+///
+/// Spec: `specs/ocpi/2.3.0/mod_cdrs.asciidoc` — CdrLocation class.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CdrLocation {
+    /// Unique location ID within the CPO's platform.
+    pub id: CiString36,
+    /// Human-readable display name of the location.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub name: Option<String>,
+    /// Street/block name and house number.
+    pub address: String,
+    /// City or town.
+    pub city: String,
+    /// Postal code (may be absent at highway locations in some countries).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub postal_code: Option<String>,
+    /// State or province (only when relevant).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub state: Option<String>,
+    /// ISO 3166-1 alpha-3 country code.
+    pub country: String,
+    /// GPS coordinates of the location.
+    pub coordinates: GeoLocation,
+    /// Technical EVSE identifier within the CPO's platform.
+    pub evse_uid: CiString36,
+    /// eMI3-compliant human-readable EVSE ID (up to 48 chars).
+    pub evse_id: CiString48,
+    /// Connector identifier within the EVSE.
+    pub connector_id: CiString36,
+    /// Physical connector standard.
+    pub connector_standard: OpenEnum<ConnectorType>,
+    /// Connector format (socket or attached cable).
+    pub connector_format: ConnectorFormat,
+    /// Electrical power type.
+    pub connector_power_type: PowerType,
+}
+
+impl From<crate::v2_2_1::CdrLocation> for CdrLocation {
+    fn from(base: crate::v2_2_1::CdrLocation) -> Self {
+        Self {
+            id: base.id,
+            name: base.name,
+            address: base.address,
+            city: base.city,
+            postal_code: base.postal_code,
+            state: base.state,
+            country: base.country,
+            coordinates: base.coordinates,
+            evse_uid: base.evse_uid,
+            evse_id: base.evse_id,
+            connector_id: base.connector_id,
+            connector_standard: base.connector_standard.into(),
+            connector_format: base.connector_format,
+            connector_power_type: base.connector_power_type,
+        }
+    }
+}
 
 /// A Charge Detail Record — the billing artifact for a completed charging
 /// session (OCPI **2.3.0**).
@@ -139,6 +204,7 @@ pub struct Cdr {
 #[cfg(test)]
 mod tests {
     use super::Cdr;
+    use rust_decimal::dec;
 
     /// A North-American CDR: `total_cost` carries `before_taxes` plus an itemised
     /// GST+QST `taxes` list, and the embedded tariff carries `tax_included`. The
@@ -205,7 +271,7 @@ mod tests {
             "last_updated": "2026-07-11T10:00:00Z"
         }"#;
         let cdr: Cdr = serde_json::from_str(json).unwrap();
-        assert_eq!(cdr.total_cost.before_taxes, 2.00);
+        assert_eq!(cdr.total_cost.before_taxes, dec!(2.00));
         assert_eq!(cdr.total_cost.taxes.len(), 2);
         assert_eq!(cdr.total_cost.taxes[1].name, "QST");
         assert_eq!(

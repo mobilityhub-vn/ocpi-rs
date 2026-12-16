@@ -43,8 +43,15 @@ pub const HEADER_LINK: &str = "Link";
 /// Earlier versions (2.1.1, 2.2) often omitted the encoding. This type
 /// always encodes on output. Interop with non-encoding peers requires a
 /// configuration flag at the HTTP client layer — not modelled here.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CredentialToken(String);
+
+/// Never prints the token, so it does not reach a log.
+impl std::fmt::Debug for CredentialToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CredentialToken(***)")
+    }
+}
 
 impl CredentialToken {
     /// Wrap a raw (plaintext) credentials token.
@@ -207,15 +214,29 @@ impl PaginationMeta {
 /// );
 /// ```
 pub fn parse_next_link(link: &str) -> Option<String> {
-    for part in link.split(',') {
-        let part = part.trim();
-        if part.contains(r#"rel="next""#) {
-            let start = part.find('<')?;
-            let end = part.find('>')?;
-            if end > start {
-                return Some(part[start + 1..end].to_owned());
-            }
+    // Walk the `<url>; params` values. The URL is taken whole between the angle
+    // brackets, so a comma inside it does not split it.
+    let mut rest = link;
+    while let Some(start) = rest.find('<') {
+        let after = &rest[start + 1..];
+        let end = after.find('>')?;
+        let tail = &after[end + 1..];
+        let next_value = tail.find('<').unwrap_or(tail.len());
+        let is_next = tail[..next_value].split(';').any(|param| {
+            let param = param.trim().trim_end_matches(',').trim_end();
+            param.split_once('=').is_some_and(|(name, value)| {
+                name.trim().eq_ignore_ascii_case("rel")
+                    && value
+                        .trim()
+                        .trim_matches('"')
+                        .split_ascii_whitespace()
+                        .any(|rel| rel.eq_ignore_ascii_case("next"))
+            })
+        });
+        if is_next {
+            return Some(after[..end].to_owned());
         }
+        rest = &tail[next_value..];
     }
     None
 }
@@ -304,6 +325,35 @@ mod tests {
             parse_next_link(link),
             Some("https://example.com/next?offset=10".to_owned())
         );
+    }
+
+    #[test]
+    fn parse_next_link_accepts_the_forms_rfc_8288_allows() {
+        for (link, expected) in [
+            // Unquoted relation, extra parameters, several relations in one.
+            ("<https://x/s?offset=50>; rel=next", "https://x/s?offset=50"),
+            (r#"<https://x/s>; title="a, b"; rel="next""#, "https://x/s"),
+            (r#"<https://x/s>; rel="last next""#, "https://x/s"),
+            // A comma inside the URL does not split it.
+            (
+                r#"<https://x/p>; rel="prev", <https://x/s?ids=a,b>; rel="next""#,
+                "https://x/s?ids=a,b",
+            ),
+            (
+                r#"<?offset=50&limit=50>; rel="next""#,
+                "?offset=50&limit=50",
+            ),
+        ] {
+            assert_eq!(parse_next_link(link).as_deref(), Some(expected), "{link}");
+        }
+        for link in [
+            "",
+            "https://x",
+            "<https://x>",
+            r#"<https://x>; rel="nextpage""#,
+        ] {
+            assert_eq!(parse_next_link(link), None, "{link}");
+        }
     }
 
     #[test]

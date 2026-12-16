@@ -165,9 +165,15 @@ async fn m7_e2e_2_1_1_versions_locations_commands_round_trip() {
         "LOC1",
         ocpi_types::serde_json::from_str::<Location2111>(LOCATION_JSON).unwrap(),
     );
-    let app = versions_router(versions_config(&base))
-        .merge(locations_2_1_1_router(locations.clone()))
-        .merge(commands_2_1_1_router(Arc::new(Commands2111Config::new())));
+    let app = versions_router(versions_config(&base), ocpi_server::http::Auth::disabled())
+        .merge(locations_2_1_1_router(
+            locations.clone(),
+            ocpi_server::http::Auth::disabled(),
+        ))
+        .merge(commands_2_1_1_router(
+            Arc::new(Commands2111Config::new()),
+            ocpi_server::http::Auth::disabled(),
+        ));
     serve(listener, app);
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN)

@@ -138,7 +138,7 @@ pub use tariffs::{PriceLimit, Tariff, TaxIncluded};
 // `tariffs` list. All other sub-objects (`CdrToken`, `CdrLocation`,
 // `ChargingPeriod`, `SignedData`, `SessionStatus`) stay wire-identical re-exports.
 mod cdrs;
-pub use cdrs::Cdr;
+pub use cdrs::{Cdr, CdrLocation};
 mod sessions;
 pub use sessions::Session;
 
@@ -151,8 +151,8 @@ pub use sessions::Session;
 // below; every still-wire-identical 2.2.1 type remains reachable here unchanged.
 pub use crate::v2_2_1::{
     AuthMethod, AuthorizationInfo, CancelReservation, Capability, CdrDimension, CdrDimensionType,
-    CdrLocation, CdrToken, ChargingPeriod, ChargingPreferences, ChargingPreferencesResponse,
-    ChargingProfile, ChargingProfilePeriod, ChargingProfileResponse, ChargingProfileResponseType,
+    CdrToken, ChargingPeriod, ChargingPreferences, ChargingPreferencesResponse, ChargingProfile,
+    ChargingProfilePeriod, ChargingProfileResponse, ChargingProfileResponseType,
     ChargingProfileResult, ChargingProfileResultType, ChargingRateUnit, ClearProfileResult,
     ClientInfo, CommandResponse, CommandResponseType, CommandResult, CommandResultType,
     CommandType, ConnectionStatus, ConnectorFormat, ConnectorType, DayOfWeek, EnergyContract,
@@ -170,6 +170,7 @@ pub use crate::v2_2_1::{
 mod tests {
     use super::{Endpoint, InterfaceRole, ModuleID, Version, VersionDetails, VersionNumber};
     use crate::common::Url;
+    use rust_decimal::dec;
 
     #[test]
     fn version_number_v2_3_0_serializes_as_dotted_string() {
@@ -277,7 +278,10 @@ mod tests {
             "last_updated": "2026-07-11T09:05:00Z"
         }"#;
         let session: super::Session = serde_json::from_str(json).unwrap();
-        assert_eq!(session.total_cost.as_ref().unwrap().before_taxes, 10.0);
+        assert_eq!(
+            session.total_cost.as_ref().unwrap().before_taxes,
+            dec!(10.0)
+        );
         assert_eq!(session.total_cost.as_ref().unwrap().taxes[0].name, "GST");
         // The tax-itemised `total_cost` is not a valid 2.2.1 Session cost.
         assert!(serde_json::from_str::<crate::v2_2_1::Session>(json).is_err());
@@ -310,7 +314,7 @@ mod tests {
         }"#;
         let tariff: super::Tariff = serde_json::from_str(json).unwrap();
         assert_eq!(tariff.tax_included, super::TaxIncluded::No);
-        assert_eq!(tariff.min_price.unwrap().after_taxes, Some(0.55));
+        assert_eq!(tariff.min_price.unwrap().after_taxes, Some(dec!(0.55)));
     }
 
     #[test]

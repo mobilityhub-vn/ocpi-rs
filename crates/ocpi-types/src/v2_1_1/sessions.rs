@@ -26,6 +26,7 @@
 //! (§10.4), `specs/ocpi/2.1.1/OCPI_2.1.1.pdf`.
 
 use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use super::locations::Location;
@@ -45,6 +46,7 @@ use crate::common::CiString36;
 /// Spec: OCPI 2.1.1 — *CDRs* module, `AuthMethod` enum (§10.4.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum AuthMethod {
     /// Authentication request was sent to the eMSP.
     AuthRequest,
@@ -67,6 +69,7 @@ pub enum AuthMethod {
 /// Spec: OCPI 2.1.1 — *CDRs* module, `CdrDimensionType` enum (§10.4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum CdrDimensionType {
     /// Consumed energy in kWh (default `step_size` 1 Wh).
     Energy,
@@ -127,6 +130,7 @@ pub struct ChargingPeriod {
 /// Spec: OCPI 2.1.1 — *Sessions* module, `SessionStatus` enum (§9.4.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum SessionStatus {
     /// Accepted and active; the EV is, or can be, charging.
     Active,
@@ -194,7 +198,8 @@ pub struct Session {
     /// Total cost (excluding VAT) of the session, in `currency`. `None` when no
     /// price information is given (which does *not* imply free of charge).
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub total_cost: Option<f64>,
+    #[serde(with = "crate::decimal::option")]
+    pub total_cost: Option<Decimal>,
     /// Current status of the session.
     pub status: SessionStatus,
     /// Timestamp when this session was last updated (or created).
@@ -205,6 +210,7 @@ pub struct Session {
 mod tests {
     use super::*;
     use crate::v2_1_1::LocationType;
+    use rust_decimal::dec;
 
     #[test]
     fn auth_method_serde_roundtrip() {
@@ -353,7 +359,7 @@ mod tests {
         assert_eq!(session.auth_id.as_str(), "DE8ACC12E46L89");
         assert_eq!(session.auth_method, AuthMethod::Whitelist);
         assert_eq!(session.status, SessionStatus::Pending);
-        assert_eq!(session.total_cost, Some(2.5));
+        assert_eq!(session.total_cost, Some(dec!(2.5)));
         assert!(session.end_datetime.is_none());
         assert_eq!(session.location.id.as_str(), "LOC1");
 
@@ -381,7 +387,7 @@ mod tests {
                     volume: 1.973,
                 }],
             }],
-            total_cost: Some(4.0),
+            total_cost: Some(dec!(4.0)),
             status: SessionStatus::Completed,
             last_updated: "2015-06-29T23:50:17Z".parse().unwrap(),
         };

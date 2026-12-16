@@ -3,6 +3,7 @@
 //! This is a foundational subset (milestone M1). Additional shared types are
 //! added as their owning modules are implemented.
 
+use rust_decimal::Decimal;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 
@@ -17,6 +18,7 @@ use crate::OcpiError;
 /// Spec: `specs/ocpi/2.2.1/types.asciidoc` — Role enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum Role {
     /// Charge Point Operator.
     #[serde(rename = "CPO")]
@@ -321,10 +323,12 @@ fn is_valid_longitude(s: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Price {
     /// Price/cost excluding VAT.
-    pub excl_vat: f64,
+    #[serde(with = "crate::decimal")]
+    pub excl_vat: Decimal,
     /// Price/cost including VAT (optional).
     #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub incl_vat: Option<f64>,
+    #[serde(with = "crate::decimal::option")]
+    pub incl_vat: Option<Decimal>,
 }
 
 // ── EnergySourceCategory ──────────────────────────────────────────────────────
@@ -334,6 +338,7 @@ pub struct Price {
 /// Spec: `specs/ocpi/2.2.1/mod_locations.asciidoc` — EnergySourceCategory enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum EnergySourceCategory {
     /// Nuclear power sources.
     Nuclear,
@@ -375,6 +380,7 @@ pub struct EnergySource {
 /// Spec: `specs/ocpi/2.2.1/mod_locations.asciidoc` — EnvironmentalImpactCategory enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum EnvironmentalImpactCategory {
     /// Produced nuclear waste in grams per kilowatthour.
     NuclearWaste,
@@ -458,6 +464,7 @@ pub struct BusinessDetails {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rust_decimal::dec;
 
     // ── Role ──
 
@@ -690,8 +697,8 @@ mod tests {
     #[test]
     fn price_roundtrip_with_incl_vat() {
         let p = Price {
-            excl_vat: 4.0,
-            incl_vat: Some(4.84),
+            excl_vat: dec!(4.0),
+            incl_vat: Some(dec!(4.84)),
         };
         let json = serde_json::to_string(&p).unwrap();
         let back: Price = serde_json::from_str(&json).unwrap();
@@ -701,7 +708,7 @@ mod tests {
     #[test]
     fn price_roundtrip_excl_only() {
         let p = Price {
-            excl_vat: 2.5,
+            excl_vat: dec!(2.5),
             incl_vat: None,
         };
         let json = serde_json::to_string(&p).unwrap();
@@ -714,8 +721,8 @@ mod tests {
     fn price_deserializes_from_spec_values() {
         let json = r#"{"excl_vat": 4.0, "incl_vat": 4.84}"#;
         let p: Price = serde_json::from_str(json).unwrap();
-        assert!((p.excl_vat - 4.0).abs() < f64::EPSILON);
-        assert!((p.incl_vat.unwrap() - 4.84).abs() < 1e-9);
+        assert_eq!(p.excl_vat, dec!(4.0));
+        assert_eq!(p.incl_vat.unwrap(), dec!(4.84));
     }
 
     // ── EnergySourceCategory ──

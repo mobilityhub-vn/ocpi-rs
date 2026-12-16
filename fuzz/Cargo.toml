@@ -17,7 +17,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 serde_json = "1.0"
 
-[dependencies.ocpi-types]
+[dependencies.mobilityhub-ocpi-types]
 path = "../crates/ocpi-types"
 
 # Prevent this member from being folded into the parent workspace's build; it

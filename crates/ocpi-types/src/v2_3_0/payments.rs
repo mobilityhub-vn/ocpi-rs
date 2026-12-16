@@ -124,6 +124,7 @@ pub struct FinancialAdviceConfirmation {
 /// Spec: `specs/ocpi/2.3.0/mod_payments.asciidoc` — InvoiceCreator enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum InvoiceCreator {
     /// The CPO issues the invoice and provides it via `invoice_base_url` +
     /// `authorization_reference`.
@@ -141,6 +142,7 @@ pub enum InvoiceCreator {
 /// Spec: `specs/ocpi/2.3.0/mod_payments.asciidoc` — CaptureStatusCode enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum CaptureStatusCode {
     /// The payment capture completed successfully; funds were secured.
     Success,
@@ -158,6 +160,7 @@ pub enum CaptureStatusCode {
 mod tests {
     use super::*;
     use crate::version::ModuleID;
+    use rust_decimal::dec;
 
     #[test]
     fn module_id_payments_serializes_as_payments() {
@@ -283,7 +286,7 @@ mod tests {
         }"#;
         let fac: FinancialAdviceConfirmation = serde_json::from_str(json).unwrap();
         assert_eq!(fac.capture_status_code, CaptureStatusCode::Success);
-        assert_eq!(fac.total_costs.incl_vat, Some(10.29));
+        assert_eq!(fac.total_costs.incl_vat, Some(dec!(10.29)));
         assert_eq!(fac.eft_data.len(), 2);
         assert!(fac.capture_status_message.is_none());
 
