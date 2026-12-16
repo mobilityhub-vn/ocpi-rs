@@ -122,7 +122,10 @@ async fn m7_sessions_2_1_1_get_list_put_patch_round_trip() {
         store.put("NL", "CPO", id, make_session(id, ts));
     }
     let (listener, base) = bind().await;
-    serve(listener, sessions_2_1_1_router(store));
+    serve(
+        listener,
+        sessions_2_1_1_router(store, ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
     let sessions_url = format!("{base}/sessions");

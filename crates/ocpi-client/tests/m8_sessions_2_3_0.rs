@@ -20,6 +20,7 @@
 //!
 //! Spec: `specs/ocpi/2.3.0/mod_sessions.asciidoc` — *Sessions* module.
 
+use rust_decimal::dec;
 use std::sync::Arc;
 
 use ocpi_client::{ClientError, OcpiClient};
@@ -52,19 +53,19 @@ fn make_cdr_token() -> CdrToken {
 /// `Session` forks `total_cost` onto the reworked `Price`.
 fn make_total_cost() -> Price {
     Price {
-        before_taxes: 10.0,
+        before_taxes: dec!(10.0),
         taxes: vec![
             TaxAmount {
                 name: "GST".into(),
                 account_number: Some("123456789RT0001".into()),
-                percentage: Some(5.0),
-                amount: 0.50,
+                percentage: Some(dec!(5.0)),
+                amount: dec!(0.50),
             },
             TaxAmount {
                 name: "QST".into(),
                 account_number: None,
-                percentage: Some(9.975),
-                amount: 0.9975,
+                percentage: Some(dec!(9.975)),
+                amount: dec!(0.9975),
             },
         ],
     }
@@ -114,16 +115,16 @@ fn serve(listener: tokio::net::TcpListener, router: axum::Router) {
 
 /// Assert a `total_cost` still carries the itemised GST+QST breakdown intact.
 fn assert_north_american_tax(price: &Price) {
-    assert_eq!(price.before_taxes, 10.0);
+    assert_eq!(price.before_taxes, dec!(10.0));
     assert_eq!(price.taxes.len(), 2, "both tax lines survive");
     assert_eq!(price.taxes[0].name, "GST");
     assert_eq!(
         price.taxes[0].account_number.as_deref(),
         Some("123456789RT0001")
     );
-    assert_eq!(price.taxes[0].percentage, Some(5.0));
+    assert_eq!(price.taxes[0].percentage, Some(dec!(5.0)));
     assert_eq!(price.taxes[1].name, "QST");
-    assert_eq!(price.taxes[1].percentage, Some(9.975));
+    assert_eq!(price.taxes[1].percentage, Some(dec!(9.975)));
 }
 
 #[tokio::test]
@@ -139,7 +140,10 @@ async fn m8_sessions_2_3_0_get_list_put_patch_round_trip() {
         store.put("CA", "CPO", id, make_session(id, ts));
     }
     let (listener, base) = bind().await;
-    serve(listener, sessions_2_3_0_router(store));
+    serve(
+        listener,
+        sessions_2_3_0_router(store, ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
     let sessions_url = format!("{base}/sessions");

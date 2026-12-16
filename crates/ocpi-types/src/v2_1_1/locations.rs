@@ -46,6 +46,7 @@ use crate::common::{
 /// Spec: OCPI 2.1.1 — *Locations* module, `LocationType` enum (§8.4.17).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum LocationType {
     /// Parking in public space.
     OnStreet,
@@ -75,6 +76,7 @@ pub enum LocationType {
 /// Spec: OCPI 2.1.1 — *Locations* module, `Capability` enum (§8.4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum Capability {
     /// The EVSE supports charging profiles.
     ChargingProfileCapable,
@@ -97,6 +99,7 @@ pub enum Capability {
 /// Spec: OCPI 2.1.1 — *Locations* module, `Facility` enum (§8.4.12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum Facility {
     /// A hotel.
     Hotel,
@@ -142,6 +145,7 @@ pub enum Facility {
 /// Spec: OCPI 2.1.1 — *Locations* module, `ParkingRestriction` enum (§8.4.18).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum ParkingRestriction {
     /// Reserved for electric vehicles only.
     EvOnly,
@@ -162,6 +166,7 @@ pub enum ParkingRestriction {
 /// Spec: OCPI 2.1.1 — *Locations* module, `Status` enum (§8.4.21).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum Status {
     /// Able to start a new charging session.
     Available,
@@ -190,6 +195,7 @@ pub enum Status {
 /// Spec: OCPI 2.1.1 — *Locations* module, `ConnectorFormat` enum (§8.4.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum ConnectorFormat {
     /// A socket; the EV user needs to bring a fitting plug.
     Socket,
@@ -208,6 +214,7 @@ pub enum ConnectorFormat {
 ///
 /// Spec: OCPI 2.1.1 — *Locations* module, `PowerType` enum (§8.4.19).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum PowerType {
     /// AC mono phase.
     #[serde(rename = "AC_1_PHASE")]
@@ -233,6 +240,7 @@ pub enum PowerType {
 /// Spec: OCPI 2.1.1 — *Locations* module, `ConnectorType` enum (§8.4.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum ConnectorType {
     /// CHAdeMO, DC.
     Chademo,

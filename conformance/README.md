@@ -41,7 +41,7 @@ silently dropping coverage.
 Run them with:
 
 ```sh
-cargo test -p ocpi-types --test conformance_2_1_1 \
+cargo test -p mobilityhub-ocpi-types --test conformance_2_1_1 \
   --test conformance_2_2 --test conformance_2_2_1 --test conformance_2_3_0
 ```
 

@@ -1,5 +1,5 @@
 [package]
-name = "ocpi-client"
+name = "mobilityhub-ocpi-client"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,23 +10,35 @@ homepage.workspace = true
 description = "Async OCPI HTTP client (sender role): version negotiation, credentials handshake, typed module senders."
 keywords.workspace = true
 categories.workspace = true
+readme = "README.md"
+
+# The package is `mobilityhub-ocpi-client` (RELEASING.md); the library keeps the
+# import name `ocpi_client`.
+[lib]
+name = "ocpi_client"
+
+# docs.rs shows the feature-gated items too.
+[package.metadata.docs.rs]
+all-features = true
 
 [dependencies]
-ocpi-types.workspace = true
+mobilityhub-ocpi-types.workspace = true
 # Trait-only dependency: supplies the `VersionFetcher` contract that
 # `OcpiVersionFetcher` implements for the credentials registration fetch-back.
 # Default features only (no `axum`) — we need just the trait, not the routers.
-ocpi-server.workspace = true
+mobilityhub-ocpi-server.workspace = true
 reqwest.workspace = true
 url.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# `dec!` literals in tests.
+rust_decimal = { workspace = true, features = ["macros"] }
 # Integration tests stand up real in-process axum servers on a loopback socket
 # and drive them through `OcpiClient`. The `axum` feature pulls in the
 # ready-made receiver routers; `tokio`'s `net` feature supplies the
 # `TcpListener` the servers bind. Test-only — no production dep-tree impact.
-ocpi-server = { workspace = true, features = ["axum"] }
-ocpi-types.workspace = true
+mobilityhub-ocpi-server = { workspace = true, features = ["axum"] }
+mobilityhub-ocpi-types.workspace = true
 axum.workspace = true
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["net", "time"] }

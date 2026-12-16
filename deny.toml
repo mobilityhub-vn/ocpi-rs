@@ -3,7 +3,13 @@
 
 [advisories]
 version = 2
-ignore = []
+# chrono is flagged unmaintained (RUSTSEC-2026-0543). It is part of the public
+# API of `ocpi-types` (`ocpi_types::chrono`, every timestamp field), so replacing
+# it is a breaking change. It is an informational advisory, not a vulnerability.
+# Keep this the only entry, and review it before 1.0. Mirrored in .cargo/audit.toml.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; part of the public API, replacing it is a breaking release" },
+]
 
 [licenses]
 version = 2

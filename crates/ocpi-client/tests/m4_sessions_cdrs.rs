@@ -30,6 +30,7 @@
 //! Spec: `specs/ocpi/2.2.1/mod_sessions.asciidoc` and
 //! `specs/ocpi/2.2.1/mod_cdrs.asciidoc` — §Sender + §Receiver Interface.
 
+use rust_decimal::dec;
 use std::sync::Arc;
 
 use ocpi_client::{ClientError, OcpiClient};
@@ -138,7 +139,7 @@ fn make_cdr(id: &str, ts: DateTime<Utc>) -> Cdr {
         }],
         signed_data: None,
         total_cost: Price {
-            excl_vat: 4.00,
+            excl_vat: dec!(4.00),
             incl_vat: None,
         },
         total_fixed_cost: None,
@@ -189,7 +190,10 @@ async fn m4_sessions_round_trip() {
         store.put("NL", "CPO", id, make_session(id, ts));
     }
     let (listener, base) = bind().await;
-    serve(listener, sessions_router(store));
+    serve(
+        listener,
+        sessions_router(store, ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
     let sessions_url = format!("{base}/sessions");
@@ -226,13 +230,12 @@ async fn m4_sessions_round_trip() {
     let next_url = meta
         .next_url
         .expect("a Link: rel=next header must advertise the second page");
-    // The server emits a relative Link target (RFC 8288 §3); the client returns
-    // it verbatim, so the consumer resolves it against the endpoint origin.
+    // The server's Link target is relative (RFC 8288); the client resolves it
+    // against the URL of the page it came with.
     assert!(
-        next_url.starts_with('/'),
-        "next link is a relative reference, got {next_url:?}"
+        next_url.starts_with(&base),
+        "next link is absolute, got {next_url:?}"
     );
-    let next_url = format!("{base}{next_url}");
 
     // ── Follow the next-page link to drain the remaining Session. ───────────
     let (page2, meta2) = client
@@ -358,7 +361,10 @@ async fn m4_cdrs_round_trip() {
         store.store(make_cdr(id, ts));
     }
     let (listener, base) = bind().await;
-    serve(listener, cdrs_router(store));
+    serve(
+        listener,
+        cdrs_router(store, ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
     let cdrs_url = format!("{base}/cdrs");
@@ -370,7 +376,7 @@ async fn m4_cdrs_round_trip() {
         .expect("GET single CDR should return 200");
     assert_eq!(cdr.id.as_str(), "CDR1");
     assert_eq!(cdr.total_energy, 120.0);
-    assert_eq!(cdr.total_cost.excl_vat, 4.00);
+    assert_eq!(cdr.total_cost.excl_vat, dec!(4.00));
     assert_eq!(cdr.cdr_location.evse_id.as_str(), "BE*BEC*E041503001");
     assert_eq!(cdr.charging_periods.len(), 1, "nested period round-trips");
 
@@ -397,11 +403,12 @@ async fn m4_cdrs_round_trip() {
     let next_url = meta
         .next_url
         .expect("a Link: rel=next header must advertise the second page");
+    // The server's Link target is relative (RFC 8288); the client resolves it
+    // against the URL of the page it came with.
     assert!(
-        next_url.starts_with('/'),
-        "next link is a relative reference, got {next_url:?}"
+        next_url.starts_with(&base),
+        "next link is absolute, got {next_url:?}"
     );
-    let next_url = format!("{base}{next_url}");
 
     // ── Follow the next-page link to drain the remaining CDR. ───────────────
     let (page2, meta2) = client
