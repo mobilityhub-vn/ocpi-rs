@@ -106,7 +106,13 @@ fn serve(listener: tokio::net::TcpListener, router: axum::Router) {
 async fn m8_credentials_2_3_0_hub_registration_preserves_hub_party_id() {
     // ── Party A (eMSP): answers B's fetch-back over its /versions. ──────────
     let (a_listener, a_base) = bind().await;
-    serve(a_listener, versions_router(versions_config(&a_base)));
+    serve(
+        a_listener,
+        versions_router(
+            versions_config(&a_base),
+            ocpi_server::http::Auth::disabled(),
+        ),
+    );
 
     // ── Party B (Hub): versions + 2.3.0 credentials, fetch-back enabled. ────
     // B's own credentials advertise it as a Hub via `hub_party_id`, and list
@@ -137,8 +143,12 @@ async fn m8_credentials_2_3_0_hub_registration_preserves_hub_party_id() {
         vec![VersionNumber::V2_3_0],
         Arc::new(OcpiVersionFetcher::new()),
     ));
-    let b_router =
-        versions_router(versions_config(&b_base)).merge(credentials_2_3_0_router(cred_cfg));
+    cred_cfg.issue_token_a(TOKEN_A);
+    let b_router = versions_router(
+        versions_config(&b_base),
+        ocpi_server::http::Auth::disabled(),
+    )
+    .merge(credentials_2_3_0_router(cred_cfg));
     serve(b_listener, b_router);
 
     // ── Step 1: version negotiation selects 2.3.0. ──────────────────────────
@@ -169,10 +179,10 @@ async fn m8_credentials_2_3_0_hub_registration_preserves_hub_party_id() {
         .await
         .expect("registration should succeed after fetch-back");
     assert_eq!(
-        exchanged, b_credentials,
-        "B returns its own Hub credentials"
+        exchanged.url, b_credentials.url,
+        "B returns its own credentials"
     );
-    assert_eq!(exchanged.token, TOKEN_C, "B hands back Token C");
+    assert_ne!(exchanged.token, TOKEN_C, "B issues a fresh Token C");
     // The load-bearing assertion: `hub_party_id` survived the POST response.
     assert_eq!(
         exchanged.hub_party_id.as_ref().map(|s| s.as_str()),
@@ -184,12 +194,15 @@ async fn m8_credentials_2_3_0_hub_registration_preserves_hub_party_id() {
     assert_eq!(exchanged.roles[1].party_id.as_str(), "RCP");
 
     // ── Step 3: subsequent requests use Token C; hub_party_id still present. ─
-    let client_c = OcpiClient::new(url::Url::parse(&format!("{b_base}/")).unwrap(), TOKEN_C);
+    let client_c = OcpiClient::new(
+        url::Url::parse(&format!("{b_base}/")).unwrap(),
+        exchanged.token.clone(),
+    );
     let fetched = client_c
         .get_credentials_2_3_0(&credentials_url)
         .await
         .expect("GET /credentials with Token C should return 200");
-    assert_eq!(fetched, b_credentials, "GET echoes B's own credentials");
+    assert_eq!(fetched, exchanged, "GET echoes B's credentials and Token C");
     assert_eq!(
         fetched.hub_party_id.as_ref().map(|s| s.as_str()),
         Some("NLHUB"),
@@ -205,6 +218,7 @@ async fn m8_credentials_2_3_0_hub_registration_preserves_hub_party_id() {
         .update_credentials_2_3_0(&credentials_url, &a_credentials)
         .await
         .expect("PUT /credentials with Token C should succeed");
+    assert_ne!(rotated.token, exchanged.token, "PUT issues a new Token C");
     assert_eq!(
         rotated.hub_party_id.as_ref().map(|s| s.as_str()),
         Some("NLHUB"),

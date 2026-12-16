@@ -122,6 +122,7 @@ use ocpi_types::v2_3_0::Credentials as Credentials230;
 
 /// An error raised while handling an inbound OCPI request.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ServerError {
     /// A wrapped error originating from the type layer.
     #[error(transparent)]
@@ -350,6 +351,7 @@ pub trait CredentialsHandler {
 /// ([`OcpiStatusCode::UnableToUseClientApi`]) in the `POST`/`PUT /credentials`
 /// response — the server could not use the client's API.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum FetchError {
     /// The HTTP request to the client's `/versions` or version-details
     /// endpoint failed (connection error, non-2xx status, …).
@@ -445,6 +447,25 @@ fn select_best_version<'a>(
         .max_by_key(|v| v.version)
 }
 
+#[cfg(test)]
+trait HasRegistration {
+    fn token_c(&self) -> Option<String>;
+}
+
+#[cfg(test)]
+macro_rules! has_registration {
+    ($($store:ty),+) => {$(
+        impl HasRegistration for std::sync::Arc<$store> {
+            fn token_c(&self) -> Option<String> {
+                self.registrations().first().map(|(token, _)| token.clone())
+            }
+        }
+    )+};
+}
+
+#[cfg(test)]
+has_registration!(CredentialsConfig, Credentials2111Config);
+
 // ── CredentialsConfig ─────────────────────────────────────────────────────────
 
 /// A registered remote party: their [`Credentials`] plus, when the
@@ -471,8 +492,12 @@ pub struct RegisteredParty {
 /// [`http::credentials_router`] instead, and keep the trait for custom
 /// out-of-process implementations.
 pub struct CredentialsConfig {
-    /// The credentials this server returns on every successful request.
+    /// What this server answers with: its URL and roles. The `token` field is
+    /// ignored, because the handshake issues a new Token C at every
+    /// registration and update.
     pub own_credentials: Credentials,
+    /// Issued, unused Token A values.
+    token_a: std::sync::RwLock<std::collections::HashSet<String>>,
     registered: std::sync::RwLock<std::collections::HashMap<String, RegisteredParty>>,
     /// OCPI versions this server supports, used to negotiate the fetch-back
     /// version against the registering party's `/versions` list.
@@ -509,6 +534,7 @@ impl CredentialsConfig {
     pub fn new(own_credentials: Credentials) -> Self {
         Self {
             own_credentials,
+            token_a: std::sync::RwLock::default(),
             registered: std::sync::RwLock::new(std::collections::HashMap::new()),
             supported_versions: vec![VersionNumber::V2_2_1],
             fetcher: None,
@@ -534,10 +560,44 @@ impl CredentialsConfig {
     ) -> Self {
         Self {
             own_credentials,
+            token_a: std::sync::RwLock::default(),
             registered: std::sync::RwLock::new(std::collections::HashMap::new()),
             supported_versions,
             fetcher: Some(fetcher),
         }
+    }
+
+    /// Allow one registration with `token_a`, the specification's
+    /// `CREDENTIALS_TOKEN_A`, which you hand to the other party out of band.
+    ///
+    /// `POST /credentials` is refused unless it presents a Token A issued here.
+    /// A successful registration spends it; to register again after a
+    /// `DELETE`, issue a new one. An empty string is ignored.
+    pub fn issue_token_a(&self, token_a: impl Into<String>) {
+        let token_a = token_a.into();
+        if !token_a.is_empty() {
+            self.token_a
+                .write()
+                .expect("lock not poisoned")
+                .insert(token_a);
+        }
+    }
+
+    /// Withdraw a Token A. Returns `false` if it was not issued or already used.
+    pub fn revoke_token_a(&self, token_a: &str) -> bool {
+        self.token_a
+            .write()
+            .expect("lock not poisoned")
+            .remove(token_a)
+    }
+
+    /// `true` while `token` is an issued, unused Token A.
+    #[must_use]
+    pub fn is_token_a(&self, token: &str) -> bool {
+        self.token_a
+            .read()
+            .expect("lock not poisoned")
+            .contains(token)
     }
 
     /// Returns `true` if `token` belongs to a registered party.
@@ -623,6 +683,76 @@ impl CredentialsConfig {
         Ok(())
     }
 
+    /// The registrations in the store: each Token C with the party that holds
+    /// it. The handshake issues the token, and the store is in memory, so
+    /// persist these and restore them with [`Self::register_with_endpoints`]
+    /// to survive a restart.
+    #[must_use]
+    pub fn registrations(&self) -> Vec<(String, RegisteredParty)> {
+        self.registered
+            .read()
+            .expect("lock not poisoned")
+            .iter()
+            .map(|(token, party)| (token.clone(), party.clone()))
+            .collect()
+    }
+
+    /// `true` while a party is registered: one store serves one partner.
+    #[cfg(feature = "axum")]
+    fn has_registration(&self) -> bool {
+        !self
+            .registered
+            .read()
+            .expect("lock not poisoned")
+            .is_empty()
+    }
+
+    /// Register the first party under a freshly issued Token C. Checked and
+    /// inserted under one lock, so two `POST`s cannot both succeed.
+    #[cfg(feature = "axum")]
+    fn register_issued(
+        &self,
+        token_c: &str,
+        credentials: Credentials,
+        endpoints: Option<Vec<Endpoint>>,
+    ) -> Result<(), ServerError> {
+        let mut map = self.registered.write().expect("lock not poisoned");
+        if !map.is_empty() {
+            return Err(ServerError::AlreadyRegistered);
+        }
+        map.insert(
+            token_c.to_owned(),
+            RegisteredParty {
+                credentials,
+                endpoints,
+            },
+        );
+        Ok(())
+    }
+
+    /// Move a registration from the Token C `old` to `new`, which ends `old`.
+    #[cfg(feature = "axum")]
+    fn rotate(
+        &self,
+        old: &str,
+        new: &str,
+        credentials: Credentials,
+        endpoints: Option<Vec<Endpoint>>,
+    ) -> Result<(), ServerError> {
+        let mut map = self.registered.write().expect("lock not poisoned");
+        if map.remove(old).is_none() {
+            return Err(ServerError::NotRegistered);
+        }
+        map.insert(
+            new.to_owned(),
+            RegisteredParty {
+                credentials,
+                endpoints,
+            },
+        );
+        Ok(())
+    }
+
     /// Return the endpoint catalogue stored for a registered party, if any.
     ///
     /// Returns `None` when the token is unknown or when the party registered
@@ -672,13 +802,9 @@ impl CredentialsConfig {
 
     /// Invalidate `token`, removing it from the registry if present.
     ///
-    /// Unlike [`delete`](Self::delete) this never errors on an unknown token —
-    /// it is used to burn the single-use bootstrap *Token A* once registration
-    /// completes. Per `specs/ocpi/2.2.1/credentials.asciidoc` §Registration the
-    /// Sender switches to *Token C* (the server's
-    /// [`own_credentials`](Self::own_credentials) token) for every subsequent
-    /// request, and `CREDENTIALS_TOKEN_A` "MAY no longer be used". Returns
-    /// `true` if the token was present.
+    /// Unlike [`delete`](Self::delete) this never errors on an unknown token.
+    /// Returns `true` if the token was present. A Token A is withdrawn with
+    /// [`revoke_token_a`](Self::revoke_token_a) instead.
     pub fn invalidate(&self, token: &str) -> bool {
         self.registered
             .write()
@@ -720,9 +846,12 @@ impl CredentialsConfig {
 /// [`new`](Self::new) registers parties without an endpoint catalogue (the same
 /// path [`CredentialsConfig`] takes when no fetcher is configured).
 pub struct Credentials2111Config {
-    /// The credentials this server returns on every successful request — its
-    /// `token` is the issued *Token C* the registry is keyed by.
+    /// What this server answers with: its URL and roles. The `token` field is
+    /// ignored, because the handshake issues a new Token C at every
+    /// registration and update.
     pub own_credentials: Credentials2111,
+    /// Issued, unused Token A values.
+    token_a: std::sync::RwLock<std::collections::HashSet<String>>,
     registered: std::sync::RwLock<std::collections::HashMap<String, RegisteredParty2111>>,
     /// OCPI versions this server supports, used to negotiate the fetch-back
     /// version against the registering party's `/versions` list.
@@ -771,6 +900,7 @@ impl Credentials2111Config {
     pub fn new(own_credentials: Credentials2111) -> Self {
         Self {
             own_credentials,
+            token_a: std::sync::RwLock::default(),
             registered: std::sync::RwLock::new(std::collections::HashMap::new()),
             supported_versions: vec![VersionNumber::V2_1_1],
             fetcher: None,
@@ -792,10 +922,44 @@ impl Credentials2111Config {
     ) -> Self {
         Self {
             own_credentials,
+            token_a: std::sync::RwLock::default(),
             registered: std::sync::RwLock::new(std::collections::HashMap::new()),
             supported_versions,
             fetcher: Some(fetcher),
         }
+    }
+
+    /// Allow one registration with `token_a`, the specification's
+    /// `CREDENTIALS_TOKEN_A`, which you hand to the other party out of band.
+    ///
+    /// `POST /credentials` is refused unless it presents a Token A issued here.
+    /// A successful registration spends it; to register again after a
+    /// `DELETE`, issue a new one. An empty string is ignored.
+    pub fn issue_token_a(&self, token_a: impl Into<String>) {
+        let token_a = token_a.into();
+        if !token_a.is_empty() {
+            self.token_a
+                .write()
+                .expect("lock not poisoned")
+                .insert(token_a);
+        }
+    }
+
+    /// Withdraw a Token A. Returns `false` if it was not issued or already used.
+    pub fn revoke_token_a(&self, token_a: &str) -> bool {
+        self.token_a
+            .write()
+            .expect("lock not poisoned")
+            .remove(token_a)
+    }
+
+    /// `true` while `token` is an issued, unused Token A.
+    #[must_use]
+    pub fn is_token_a(&self, token: &str) -> bool {
+        self.token_a
+            .read()
+            .expect("lock not poisoned")
+            .contains(token)
     }
 
     /// Returns `true` if `token` belongs to a registered party.
@@ -879,6 +1043,76 @@ impl Credentials2111Config {
         Ok(())
     }
 
+    /// The registrations in the store: each Token C with the party that holds
+    /// it. The handshake issues the token, and the store is in memory, so
+    /// persist these and restore them with [`Self::register_with_endpoints`]
+    /// to survive a restart.
+    #[must_use]
+    pub fn registrations(&self) -> Vec<(String, RegisteredParty2111)> {
+        self.registered
+            .read()
+            .expect("lock not poisoned")
+            .iter()
+            .map(|(token, party)| (token.clone(), party.clone()))
+            .collect()
+    }
+
+    /// `true` while a party is registered: one store serves one partner.
+    #[cfg(feature = "axum")]
+    fn has_registration(&self) -> bool {
+        !self
+            .registered
+            .read()
+            .expect("lock not poisoned")
+            .is_empty()
+    }
+
+    /// Register the first party under a freshly issued Token C. Checked and
+    /// inserted under one lock, so two `POST`s cannot both succeed.
+    #[cfg(feature = "axum")]
+    fn register_issued(
+        &self,
+        token_c: &str,
+        credentials: Credentials2111,
+        endpoints: Option<Vec<Endpoint2111>>,
+    ) -> Result<(), ServerError> {
+        let mut map = self.registered.write().expect("lock not poisoned");
+        if !map.is_empty() {
+            return Err(ServerError::AlreadyRegistered);
+        }
+        map.insert(
+            token_c.to_owned(),
+            RegisteredParty2111 {
+                credentials,
+                endpoints,
+            },
+        );
+        Ok(())
+    }
+
+    /// Move a registration from the Token C `old` to `new`, which ends `old`.
+    #[cfg(feature = "axum")]
+    fn rotate(
+        &self,
+        old: &str,
+        new: &str,
+        credentials: Credentials2111,
+        endpoints: Option<Vec<Endpoint2111>>,
+    ) -> Result<(), ServerError> {
+        let mut map = self.registered.write().expect("lock not poisoned");
+        if map.remove(old).is_none() {
+            return Err(ServerError::NotRegistered);
+        }
+        map.insert(
+            new.to_owned(),
+            RegisteredParty2111 {
+                credentials,
+                endpoints,
+            },
+        );
+        Ok(())
+    }
+
     /// Return the role-less endpoint catalogue stored for a registered party.
     ///
     /// Returns `None` when the token is unknown or when the party registered
@@ -927,9 +1161,8 @@ impl Credentials2111Config {
 
     /// Invalidate `token`, removing it from the registry if present.
     ///
-    /// Unlike [`delete`](Self::delete) this never errors on an unknown token —
-    /// it is used to burn the single-use bootstrap *Token A* once registration
-    /// completes. Returns `true` if the token was present.
+    /// Unlike [`delete`](Self::delete) this never errors on an unknown token.
+    /// Returns `true` if the token was present.
     pub fn invalidate(&self, token: &str) -> bool {
         self.registered
             .write()
@@ -978,8 +1211,12 @@ pub struct Registered230Party {
 /// target forks. Thread-safe via interior mutability (`RwLock`); wrap in `Arc`
 /// to share across the handlers of [`http::credentials_2_3_0_router`].
 pub struct Credentials230Config {
-    /// The credentials this server returns on every successful request.
+    /// What this server answers with: its URL and roles. The `token` field is
+    /// ignored, because the handshake issues a new Token C at every
+    /// registration and update.
     pub own_credentials: Credentials230,
+    /// Issued, unused Token A values.
+    token_a: std::sync::RwLock<std::collections::HashSet<String>>,
     registered: std::sync::RwLock<std::collections::HashMap<String, Registered230Party>>,
     supported_versions: Vec<VersionNumber>,
     fetcher: Option<std::sync::Arc<dyn VersionFetcher>>,
@@ -1006,6 +1243,7 @@ impl Credentials230Config {
     pub fn new(own_credentials: Credentials230) -> Self {
         Self {
             own_credentials,
+            token_a: std::sync::RwLock::default(),
             registered: std::sync::RwLock::new(std::collections::HashMap::new()),
             supported_versions: vec![VersionNumber::V2_3_0],
             fetcher: None,
@@ -1023,10 +1261,44 @@ impl Credentials230Config {
     ) -> Self {
         Self {
             own_credentials,
+            token_a: std::sync::RwLock::default(),
             registered: std::sync::RwLock::new(std::collections::HashMap::new()),
             supported_versions,
             fetcher: Some(fetcher),
         }
+    }
+
+    /// Allow one registration with `token_a`, the specification's
+    /// `CREDENTIALS_TOKEN_A`, which you hand to the other party out of band.
+    ///
+    /// `POST /credentials` is refused unless it presents a Token A issued here.
+    /// A successful registration spends it; to register again after a
+    /// `DELETE`, issue a new one. An empty string is ignored.
+    pub fn issue_token_a(&self, token_a: impl Into<String>) {
+        let token_a = token_a.into();
+        if !token_a.is_empty() {
+            self.token_a
+                .write()
+                .expect("lock not poisoned")
+                .insert(token_a);
+        }
+    }
+
+    /// Withdraw a Token A. Returns `false` if it was not issued or already used.
+    pub fn revoke_token_a(&self, token_a: &str) -> bool {
+        self.token_a
+            .write()
+            .expect("lock not poisoned")
+            .remove(token_a)
+    }
+
+    /// `true` while `token` is an issued, unused Token A.
+    #[must_use]
+    pub fn is_token_a(&self, token: &str) -> bool {
+        self.token_a
+            .read()
+            .expect("lock not poisoned")
+            .contains(token)
     }
 
     /// Returns `true` if `token` belongs to a registered party.
@@ -1109,6 +1381,76 @@ impl Credentials230Config {
         Ok(())
     }
 
+    /// The registrations in the store: each Token C with the party that holds
+    /// it. The handshake issues the token, and the store is in memory, so
+    /// persist these and restore them with [`Self::register_with_endpoints`]
+    /// to survive a restart.
+    #[must_use]
+    pub fn registrations(&self) -> Vec<(String, Registered230Party)> {
+        self.registered
+            .read()
+            .expect("lock not poisoned")
+            .iter()
+            .map(|(token, party)| (token.clone(), party.clone()))
+            .collect()
+    }
+
+    /// `true` while a party is registered: one store serves one partner.
+    #[cfg(feature = "axum")]
+    fn has_registration(&self) -> bool {
+        !self
+            .registered
+            .read()
+            .expect("lock not poisoned")
+            .is_empty()
+    }
+
+    /// Register the first party under a freshly issued Token C. Checked and
+    /// inserted under one lock, so two `POST`s cannot both succeed.
+    #[cfg(feature = "axum")]
+    fn register_issued(
+        &self,
+        token_c: &str,
+        credentials: Credentials230,
+        endpoints: Option<Vec<Endpoint>>,
+    ) -> Result<(), ServerError> {
+        let mut map = self.registered.write().expect("lock not poisoned");
+        if !map.is_empty() {
+            return Err(ServerError::AlreadyRegistered);
+        }
+        map.insert(
+            token_c.to_owned(),
+            Registered230Party {
+                credentials,
+                endpoints,
+            },
+        );
+        Ok(())
+    }
+
+    /// Move a registration from the Token C `old` to `new`, which ends `old`.
+    #[cfg(feature = "axum")]
+    fn rotate(
+        &self,
+        old: &str,
+        new: &str,
+        credentials: Credentials230,
+        endpoints: Option<Vec<Endpoint>>,
+    ) -> Result<(), ServerError> {
+        let mut map = self.registered.write().expect("lock not poisoned");
+        if map.remove(old).is_none() {
+            return Err(ServerError::NotRegistered);
+        }
+        map.insert(
+            new.to_owned(),
+            Registered230Party {
+                credentials,
+                endpoints,
+            },
+        );
+        Ok(())
+    }
+
     /// Return the endpoint catalogue stored for a registered party, if any.
     #[must_use]
     pub fn get_endpoints(&self, token: &str) -> Option<Vec<Endpoint>> {
@@ -1149,8 +1491,8 @@ impl Credentials230Config {
         Ok(Some(details.endpoints))
     }
 
-    /// Invalidate `token`, removing it from the registry if present (used to
-    /// burn the single-use bootstrap *Token A*). Returns `true` if present.
+    /// Remove `token` from the registry if present, without an error. Returns
+    /// `true` if it was.
     pub fn invalidate(&self, token: &str) -> bool {
         self.registered
             .write()
@@ -3781,19 +4123,11 @@ impl std::fmt::Debug for TokensConfig {
 }
 
 fn token_type_str(t: TokenType) -> &'static str {
-    match t {
-        TokenType::AdHocUser => "AD_HOC_USER",
-        TokenType::AppUser => "APP_USER",
-        TokenType::Other => "OTHER",
-        TokenType::Rfid => "RFID",
-    }
+    t.as_str()
 }
 
 fn token_type_2_1_1_str(t: TokenType2111) -> &'static str {
-    match t {
-        TokenType2111::Other => "OTHER",
-        TokenType2111::Rfid => "RFID",
-    }
+    t.as_str()
 }
 
 impl TokensConfig {
@@ -6796,17 +7130,300 @@ pub mod http {
     // `credentials_2_3_0_router`.
     use ocpi_types::v2_3_0::Credentials as Credentials230;
 
+    // ── Authentication ────────────────────────────────────────────────────────
+    //
+    // Every router except the three Credentials routers sits behind the layer
+    // below. Credentials routers authenticate inside their handlers (a
+    // registration handshake uses Token A, then Token C).
+
+    /// Decides whether the token on an inbound request is accepted.
+    ///
+    /// `token` is the plain token: the router has already stripped the
+    /// `Token ` prefix and, for OCPI 2.2.1 and later, undone the Base64 encoding.
+    /// It is never empty. OCPI 2.1.1 and 2.2 peers send the token without
+    /// encoding, so the router tries the decoded form first and the text as
+    /// sent second; a verifier sees one or two candidates and answers for each.
+    ///
+    /// The verifier proves who is calling, not what they may touch. A caller
+    /// holding a valid token can still address any `{country_code}/{party_id}`
+    /// in the path: a Hub, or any host serving several parties, must check that
+    /// pair against the caller in its handlers.
+    pub trait TokenVerifier: Send + Sync + 'static {
+        /// `true` if `token` may call this server.
+        fn verify(&self, token: &str) -> bool;
+    }
+
+    impl<V: TokenVerifier + ?Sized> TokenVerifier for Arc<V> {
+        fn verify(&self, token: &str) -> bool {
+            (**self).verify(token)
+        }
+    }
+
+    /// A [`TokenVerifier`] that admits tokens registered through the Credentials
+    /// handshake, so one store serves both the handshake and the module routers.
+    impl TokenVerifier for CredentialsConfig {
+        fn verify(&self, token: &str) -> bool {
+            self.is_registered(token)
+        }
+    }
+
+    /// See [`CredentialsConfig`]: the OCPI 2.1.1 store.
+    impl TokenVerifier for Credentials2111Config {
+        fn verify(&self, token: &str) -> bool {
+            self.is_registered(token)
+        }
+    }
+
+    /// See [`CredentialsConfig`]: the OCPI 2.3.0 store.
+    impl TokenVerifier for Credentials230Config {
+        fn verify(&self, token: &str) -> bool {
+            self.is_registered(token)
+        }
+    }
+
+    /// A credentials store as the verifier of the **versions** router: it admits
+    /// an issued Token A as well as a registered token, because a partner reads
+    /// `/versions` before it registers. The specification refuses Token A on
+    /// every other module, so give the module routers the store itself.
+    #[derive(Debug, Clone)]
+    pub struct HandshakeTokens<S>(pub Arc<S>);
+
+    impl TokenVerifier for HandshakeTokens<CredentialsConfig> {
+        fn verify(&self, token: &str) -> bool {
+            self.0.is_registered(token) || self.0.is_token_a(token)
+        }
+    }
+
+    impl TokenVerifier for HandshakeTokens<Credentials2111Config> {
+        fn verify(&self, token: &str) -> bool {
+            self.0.is_registered(token) || self.0.is_token_a(token)
+        }
+    }
+
+    impl TokenVerifier for HandshakeTokens<Credentials230Config> {
+        fn verify(&self, token: &str) -> bool {
+            self.0.is_registered(token) || self.0.is_token_a(token)
+        }
+    }
+
+    /// A fixed set of tokens. The comparison takes the same time whatever the
+    /// content; it can differ with the length of the tokens.
+    ///
+    /// For a server with a few known peers whose tokens come from configuration.
+    /// Empty strings are dropped, so an empty set admits nobody. `Debug` prints
+    /// the count, never the tokens.
+    #[derive(Clone, Default)]
+    pub struct StaticTokens {
+        tokens: Vec<String>,
+    }
+
+    impl StaticTokens {
+        /// Build the set from plain (not Base64) tokens.
+        pub fn new<I, S>(tokens: I) -> Self
+        where
+            I: IntoIterator<Item = S>,
+            S: Into<String>,
+        {
+            Self {
+                tokens: tokens
+                    .into_iter()
+                    .map(Into::into)
+                    .filter(|t| !t.is_empty())
+                    .collect(),
+            }
+        }
+    }
+
+    impl std::fmt::Debug for StaticTokens {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("StaticTokens")
+                .field("count", &self.tokens.len())
+                .finish()
+        }
+    }
+
+    impl TokenVerifier for StaticTokens {
+        fn verify(&self, token: &str) -> bool {
+            use subtle::ConstantTimeEq as _;
+            // Compare against every token so the time does not reveal which one
+            // (if any) matched.
+            let mut found = subtle::Choice::from(0);
+            for known in &self.tokens {
+                found |= known.as_bytes().ct_eq(token.as_bytes());
+            }
+            found.into()
+        }
+    }
+
+    /// How a router authenticates its callers. Every module router takes one,
+    /// so a router cannot be built by accident without a decision.
+    ///
+    /// - [`Auth::verifier`]: require `Authorization: Token …` and ask a
+    ///   [`TokenVerifier`]. A missing, malformed or unknown token gets
+    ///   `401 Unauthorized` and the request never reaches a handler.
+    /// - [`Auth::disabled`]: no check at all. Only for tests and for a server
+    ///   whose requests are already authenticated by something in front of it.
+    ///
+    /// `Auth` is cheap to clone; share one across routers.
+    #[derive(Clone)]
+    pub struct Auth(AuthKind);
+
+    #[derive(Clone)]
+    enum AuthKind {
+        Verify(Arc<dyn TokenVerifier>),
+        Disabled,
+    }
+
+    impl Auth {
+        /// Require a valid token, decided by `verifier`.
+        pub fn verifier(verifier: impl TokenVerifier) -> Self {
+            Self(AuthKind::Verify(Arc::new(verifier)))
+        }
+
+        /// Accept every request without looking at the `Authorization` header.
+        ///
+        /// Anyone who can reach the router can then read and write what it
+        /// serves. Do not use this on a server that faces a network you do not
+        /// control.
+        #[must_use]
+        pub fn disabled() -> Self {
+            Self(AuthKind::Disabled)
+        }
+    }
+
+    impl std::fmt::Debug for Auth {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self.0 {
+                AuthKind::Verify(_) => f.write_str("Auth::verifier(..)"),
+                AuthKind::Disabled => f.write_str("Auth::disabled()"),
+            }
+        }
+    }
+
+    /// Put `router` behind the token check of `auth`. The layer also covers the
+    /// router's fallback, so an unauthenticated caller learns nothing about
+    /// which paths exist.
+    fn secure(router: Router, auth: Auth) -> Router {
+        router
+            .layer(axum::middleware::from_fn(complete_next_link))
+            // Added last, so it runs first.
+            .layer(axum::middleware::from_fn_with_state(auth, require_token))
+    }
+
+    /// The handlers put the new `offset` and `limit` into the `rel="next"`
+    /// link. This adds the request's filters, which the specification requires
+    /// in the link (`transport_and_format.asciidoc`, Pagination), and makes it
+    /// a query-only reference: resolved against the URL the client used, it
+    /// keeps the path even behind a proxy or a nested router (RFC 3986 §5).
+    async fn complete_next_link(
+        request: axum::extract::Request,
+        next: axum::middleware::Next,
+    ) -> Response {
+        let filters: Vec<String> = request
+            .uri()
+            .query()
+            .unwrap_or_default()
+            .split('&')
+            .filter(|param| {
+                let name = param.split('=').next().unwrap_or_default();
+                // `<` and `>` would break the header's own syntax.
+                !param.is_empty()
+                    && !matches!(name, "offset" | "limit")
+                    && !param.contains(['<', '>'])
+            })
+            .map(str::to_owned)
+            .collect();
+        let mut response = next.run(request).await;
+        let link = response
+            .headers()
+            .get(axum::http::header::LINK)
+            .and_then(|value| value.to_str().ok())
+            .and_then(ocpi_types::transport::parse_next_link);
+        let Some((_, page)) = link.as_deref().and_then(|link| link.split_once('?')) else {
+            return response;
+        };
+        let mut params: Vec<&str> = filters.iter().map(String::as_str).collect();
+        params.extend(page.split('&'));
+        let value = format!("<?{}>; rel=\"next\"", params.join("&"));
+        if let Ok(value) = value.parse() {
+            response
+                .headers_mut()
+                .insert(axum::http::header::LINK, value);
+        }
+        response
+    }
+
+    async fn require_token(
+        State(auth): State<Auth>,
+        request: axum::extract::Request,
+        next: axum::middleware::Next,
+    ) -> Response {
+        let admitted = match &auth.0 {
+            AuthKind::Disabled => true,
+            AuthKind::Verify(verifier) => request
+                .headers()
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| token_admitted(verifier.as_ref(), value)),
+        };
+        if admitted {
+            next.run(request).await
+        } else {
+            unauthorized()
+        }
+    }
+
+    fn unauthorized() -> Response {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(OcpiResponse::<()>::error(
+                OcpiStatusCode::ClientError,
+                "unauthorized",
+            )),
+        )
+            .into_response()
+    }
+
+    /// The tokens an `Authorization` header value may stand for: Base64-decoded
+    /// (2.2.1, 2.3.0) first, then as sent (2.1.1, 2.2). Empty for another
+    /// scheme or an empty token.
+    fn token_candidates(header: &str) -> Vec<String> {
+        let Some(sent) = header.strip_prefix("Token ") else {
+            return Vec::new();
+        };
+        let sent = sent.trim();
+        if sent.is_empty() {
+            return Vec::new();
+        }
+        let decoded = CredentialToken::from_header_value(header)
+            .map(|token| token.as_str().to_owned())
+            .filter(|token| !token.is_empty());
+        decoded.into_iter().chain([sent.to_owned()]).collect()
+    }
+
+    /// `true` if the verifier accepts one of the forms of the token.
+    fn token_admitted(verifier: &dyn TokenVerifier, header: &str) -> bool {
+        token_candidates(header)
+            .iter()
+            .any(|token| verifier.verify(token))
+    }
+
     // ── Versions ──────────────────────────────────────────────────────────────
 
     /// Build an axum router exposing `GET /versions` and `GET /versions/{version}`.
     ///
     /// Pass a [`VersionsConfig`] populated with the versions and endpoint URLs
     /// your OCPI node supports.
-    pub fn versions_router(config: VersionsConfig) -> Router {
-        Router::new()
-            .route("/versions", get(list_versions))
-            .route("/versions/{version}", get(version_details))
-            .with_state(Arc::new(config))
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn versions_router(config: VersionsConfig, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/versions", get(list_versions))
+                .route("/versions/{version}", get(version_details))
+                .with_state(Arc::new(config)),
+            auth,
+        )
     }
 
     async fn list_versions(State(cfg): State<Arc<VersionsConfig>>) -> Response {
@@ -6854,7 +7471,13 @@ pub mod http {
     /// - `PUT    /credentials` — update an existing registration; HTTP 405 if not registered
     /// - `DELETE /credentials` — revoke a registration; HTTP 405 if not registered
     ///
-    /// All routes validate the `Authorization: Token <base64>` header.
+    /// A `POST` needs a Token A issued with
+    /// [`CredentialsConfig::issue_token_a`]; the others need the Token C the
+    /// server answered with. `POST` and `PUT` each issue a new Token C. If the
+    /// answer to a `PUT` is lost, the partner holds a dead token: remove the
+    /// registration ([`CredentialsConfig::registrations`],
+    /// [`CredentialsConfig::delete`]) and issue a new Token A.
+    ///
     /// Pass an `Arc<`[`CredentialsConfig`]`>` so the same store can be shared
     /// with other handlers or inspected by the host application.
     pub fn credentials_router(config: Arc<CredentialsConfig>) -> Router {
@@ -6869,10 +7492,28 @@ pub mod http {
             .with_state(config)
     }
 
-    /// Extract and decode the Bearer token from `Authorization: Token <base64>`.
-    fn extract_token(headers: &HeaderMap) -> Option<String> {
-        let value = headers.get("Authorization")?.to_str().ok()?;
-        CredentialToken::from_header_value(value).map(|t| t.as_str().to_owned())
+    /// A new Token C: 256 random bits as 64 hexadecimal characters, the most the
+    /// specification allows for a token. `None` if the system has no randomness.
+    fn new_token_c() -> Option<String> {
+        use std::fmt::Write as _;
+        let mut bytes = [0_u8; 32];
+        getrandom::fill(&mut bytes).ok()?;
+        Some(bytes.iter().fold(String::new(), |mut token, byte| {
+            let _ = write!(token, "{byte:02x}");
+            token
+        }))
+    }
+
+    /// The token of a Credentials request: the form `known` recognises, else the
+    /// first one. `None` without a usable `Authorization` header.
+    fn bearer(headers: &HeaderMap, known: impl Fn(&str) -> bool) -> Option<String> {
+        let value = headers
+            .get(axum::http::header::AUTHORIZATION)?
+            .to_str()
+            .ok()?;
+        let candidates = token_candidates(value);
+        let recognised = candidates.iter().find(|t| known(t));
+        recognised.or_else(|| candidates.first()).cloned()
     }
 
     fn credentials_unauthorized() -> Response {
@@ -6919,14 +7560,19 @@ pub mod http {
         State(cfg): State<Arc<CredentialsConfig>>,
         headers: HeaderMap,
     ) -> Response {
-        let token = match extract_token(&headers) {
+        let token = match bearer(&headers, |t| cfg.is_registered(t)) {
             Some(t) => t,
             None => return credentials_unauthorized(),
         };
         if !cfg.is_registered(token.as_str()) {
             return credentials_unauthorized();
         }
-        Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response()
+        Json(OcpiResponse::success({
+            let mut own = cfg.own_credentials.clone();
+            own.token = token;
+            own
+        }))
+        .into_response()
     }
 
     async fn credentials_post(
@@ -6934,17 +7580,20 @@ pub mod http {
         headers: HeaderMap,
         Json(body): Json<Credentials>,
     ) -> Response {
-        let token = match extract_token(&headers) {
-            Some(t) => t,
-            None => return credentials_unauthorized(),
+        let known = |t: &str| cfg.is_registered(t) || cfg.is_token_a(t);
+        let Some(token) = bearer(&headers, known) else {
+            return credentials_unauthorized();
         };
-        // The registry is keyed by the issued Token C (`own_credentials.token`):
-        // per spec §Registration the Sender switches to Token C for every
-        // subsequent request, so that — not the bootstrap Token A bearer — is
-        // what must authenticate afterwards. Reject re-registration (the Sender
-        // should PUT to rotate) before running the potentially expensive
-        // fetch-back.
-        if cfg.is_registered(cfg.own_credentials.token.as_str()) {
+        // A registered party posting again must use PUT. Anyone else needs a
+        // Token A this server issued: checked before the fetch-back, so a
+        // stranger cannot make the server request a URL of their choosing.
+        if cfg.is_registered(&token) {
+            return credentials_method_not_allowed("already registered");
+        }
+        if !cfg.is_token_a(&token) {
+            return credentials_unauthorized();
+        }
+        if cfg.has_registration() {
             return credentials_method_not_allowed("already registered");
         }
         // Spec §POST: the receiver fetches the sender's endpoints for the
@@ -6954,17 +7603,18 @@ pub mod http {
             Ok(endpoints) => endpoints,
             Err(_) => return credentials_unable_to_use_client(),
         };
-        // Register under the issued Token C, not the bootstrap Token A bearer.
-        match cfg.register_with_endpoints(cfg.own_credentials.token.as_str(), body, endpoints) {
+        // "The server must generate a new credentials token" (credentials.asciidoc,
+        // POST): a Token C is never reused, so a revoked one stays revoked.
+        let Some(token_c) = new_token_c() else {
+            return credentials_server_error();
+        };
+        match cfg.register_issued(&token_c, body, endpoints) {
             Ok(()) => {
-                // Burn the single-use bootstrap Token A: per spec it "MAY no
-                // longer be used" once the Sender holds Token C. Guard against a
-                // misconfiguration where Token C equals the bearer, which would
-                // otherwise undo the registration just made.
-                if token.as_str() != cfg.own_credentials.token.as_str() {
-                    cfg.invalidate(token.as_str());
-                }
-                Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response()
+                // Token A is single use.
+                cfg.revoke_token_a(&token);
+                let mut own = cfg.own_credentials.clone();
+                own.token = token_c;
+                Json(OcpiResponse::success(own)).into_response()
             }
             Err(ServerError::AlreadyRegistered) => {
                 credentials_method_not_allowed("already registered")
@@ -6978,7 +7628,7 @@ pub mod http {
         headers: HeaderMap,
         Json(body): Json<Credentials>,
     ) -> Response {
-        let token = match extract_token(&headers) {
+        let token = match bearer(&headers, |t| cfg.is_registered(t)) {
             Some(t) => t,
             None => return credentials_unauthorized(),
         };
@@ -6992,10 +7642,16 @@ pub mod http {
             Ok(endpoints) => endpoints,
             Err(_) => return credentials_unable_to_use_client(),
         };
-        // The registration is keyed by Token C (`own_credentials.token`); update
-        // under that same key rather than the bearer.
-        match cfg.update_with_endpoints(cfg.own_credentials.token.as_str(), body, endpoints) {
-            Ok(()) => Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response(),
+        // PUT also gets a new Token C; the one presented stops working.
+        let Some(token_c) = new_token_c() else {
+            return credentials_server_error();
+        };
+        match cfg.rotate(&token, &token_c, body, endpoints) {
+            Ok(()) => {
+                let mut own = cfg.own_credentials.clone();
+                own.token = token_c;
+                Json(OcpiResponse::success(own)).into_response()
+            }
             Err(ServerError::NotRegistered) => credentials_method_not_allowed("not registered"),
             Err(_) => credentials_server_error(),
         }
@@ -7005,7 +7661,7 @@ pub mod http {
         State(cfg): State<Arc<CredentialsConfig>>,
         headers: HeaderMap,
     ) -> Response {
-        let token = match extract_token(&headers) {
+        let token = match bearer(&headers, |t| cfg.is_registered(t)) {
             Some(t) => t,
             None => return credentials_unauthorized(),
         };
@@ -7021,11 +7677,9 @@ pub mod http {
     /// Build an axum router for the **OCPI 2.1.1** Credentials module.
     ///
     /// Exposes `GET/POST/PUT/DELETE /credentials` over the flat 2.1.1
-    /// [`Credentials2111`] object, running the same Token A→B→C registration
-    /// semantics as [`credentials_router`]: the registry is keyed by the issued
-    /// *Token C* (`own_credentials.token`) and the bootstrap *Token A* is burned
-    /// on a successful `POST`. The 2.1.1 fetch-back is not performed (see
-    /// [`Credentials2111Config`]).
+    /// [`Credentials2111`] object, with the same Token A→B→C registration as
+    /// [`credentials_router`]. The fetch-back runs when the store was built with
+    /// [`Credentials2111Config::new_with_fetcher`].
     pub fn credentials_2_1_1_router(config: Arc<Credentials2111Config>) -> Router {
         Router::new()
             .route(
@@ -7082,14 +7736,19 @@ pub mod http {
         State(cfg): State<Arc<Credentials2111Config>>,
         headers: HeaderMap,
     ) -> Response {
-        let token = match extract_token(&headers) {
+        let token = match bearer(&headers, |t| cfg.is_registered(t)) {
             Some(t) => t,
             None => return credentials_2_1_1_unauthorized(),
         };
         if !cfg.is_registered(token.as_str()) {
             return credentials_2_1_1_unauthorized();
         }
-        Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response()
+        Json(OcpiResponse::success({
+            let mut own = cfg.own_credentials.clone();
+            own.token = token;
+            own
+        }))
+        .into_response()
     }
 
     async fn credentials_2_1_1_post(
@@ -7097,15 +7756,20 @@ pub mod http {
         headers: HeaderMap,
         Json(body): Json<Credentials2111>,
     ) -> Response {
-        let token = match extract_token(&headers) {
-            Some(t) => t,
-            None => return credentials_2_1_1_unauthorized(),
+        let known = |t: &str| cfg.is_registered(t) || cfg.is_token_a(t);
+        let Some(token) = bearer(&headers, known) else {
+            return credentials_2_1_1_unauthorized();
         };
-        // The registry is keyed by the issued Token C (`own_credentials.token`):
-        // the Sender switches to Token C for every subsequent request, so that —
-        // not the bootstrap Token A bearer — is what must authenticate
-        // afterwards. Reject re-registration (the Sender should PUT to rotate).
-        if cfg.is_registered(cfg.own_credentials.token.as_str()) {
+        // A registered party posting again must use PUT. Anyone else needs a
+        // Token A this server issued: checked before the fetch-back, so a
+        // stranger cannot make the server request a URL of their choosing.
+        if cfg.is_registered(&token) {
+            return credentials_2_1_1_method_not_allowed("already registered");
+        }
+        if !cfg.is_token_a(&token) {
+            return credentials_2_1_1_unauthorized();
+        }
+        if cfg.has_registration() {
             return credentials_2_1_1_method_not_allowed("already registered");
         }
         // 2.1.1 §Registration: the receiver fetches the sender's role-less
@@ -7115,15 +7779,18 @@ pub mod http {
             Ok(endpoints) => endpoints,
             Err(_) => return credentials_2_1_1_unable_to_use_client(),
         };
-        match cfg.register_with_endpoints(cfg.own_credentials.token.as_str(), body, endpoints) {
+        // "The server must generate a new credentials token" (credentials.asciidoc,
+        // POST): a Token C is never reused, so a revoked one stays revoked.
+        let Some(token_c) = new_token_c() else {
+            return credentials_2_1_1_server_error();
+        };
+        match cfg.register_issued(&token_c, body, endpoints) {
             Ok(()) => {
-                // Burn the single-use bootstrap Token A once the Sender holds
-                // Token C. Guard against a misconfiguration where Token C equals
-                // the bearer, which would otherwise undo the registration.
-                if token.as_str() != cfg.own_credentials.token.as_str() {
-                    cfg.invalidate(token.as_str());
-                }
-                Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response()
+                // Token A is single use.
+                cfg.revoke_token_a(&token);
+                let mut own = cfg.own_credentials.clone();
+                own.token = token_c;
+                Json(OcpiResponse::success(own)).into_response()
             }
             Err(ServerError::AlreadyRegistered) => {
                 credentials_2_1_1_method_not_allowed("already registered")
@@ -7137,7 +7804,7 @@ pub mod http {
         headers: HeaderMap,
         Json(body): Json<Credentials2111>,
     ) -> Response {
-        let token = match extract_token(&headers) {
+        let token = match bearer(&headers, |t| cfg.is_registered(t)) {
             Some(t) => t,
             None => return credentials_2_1_1_unauthorized(),
         };
@@ -7150,10 +7817,16 @@ pub mod http {
             Ok(endpoints) => endpoints,
             Err(_) => return credentials_2_1_1_unable_to_use_client(),
         };
-        // The registration is keyed by Token C (`own_credentials.token`); update
-        // under that same key rather than the bearer.
-        match cfg.update_with_endpoints(cfg.own_credentials.token.as_str(), body, endpoints) {
-            Ok(()) => Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response(),
+        // PUT also gets a new Token C; the one presented stops working.
+        let Some(token_c) = new_token_c() else {
+            return credentials_2_1_1_server_error();
+        };
+        match cfg.rotate(&token, &token_c, body, endpoints) {
+            Ok(()) => {
+                let mut own = cfg.own_credentials.clone();
+                own.token = token_c;
+                Json(OcpiResponse::success(own)).into_response()
+            }
             Err(ServerError::NotRegistered) => {
                 credentials_2_1_1_method_not_allowed("not registered")
             }
@@ -7165,7 +7838,7 @@ pub mod http {
         State(cfg): State<Arc<Credentials2111Config>>,
         headers: HeaderMap,
     ) -> Response {
-        let token = match extract_token(&headers) {
+        let token = match bearer(&headers, |t| cfg.is_registered(t)) {
             Some(t) => t,
             None => return credentials_2_1_1_unauthorized(),
         };
@@ -7183,10 +7856,8 @@ pub mod http {
     /// Build an axum router for the **OCPI 2.3.0** Credentials module.
     ///
     /// Exposes `GET/POST/PUT/DELETE /credentials` over the [`Credentials230`]
-    /// fork (the `hub_party_id` addition, #179), running the *same* Token A→B→C
-    /// registration semantics as [`credentials_router`] — the registry is keyed
-    /// by the issued *Token C* (`own_credentials.token`), the bootstrap *Token A*
-    /// is burned on a successful `POST`, and the spec-mandated fetch-back runs
+    /// fork (the `hub_party_id` addition, #179), with the same Token A→B→C
+    /// registration as [`credentials_router`]. The spec-mandated fetch-back runs
     /// over the shared role-bearing [`VersionFetcher`](crate::VersionFetcher) (2.3.0 reuses the 2.2.1
     /// Versions layer). Only the (de)serialize target differs, so a Hub
     /// partner's `hub_party_id` survives the exchange instead of being dropped
@@ -7247,14 +7918,19 @@ pub mod http {
         State(cfg): State<Arc<Credentials230Config>>,
         headers: HeaderMap,
     ) -> Response {
-        let token = match extract_token(&headers) {
+        let token = match bearer(&headers, |t| cfg.is_registered(t)) {
             Some(t) => t,
             None => return credentials_2_3_0_unauthorized(),
         };
         if !cfg.is_registered(token.as_str()) {
             return credentials_2_3_0_unauthorized();
         }
-        Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response()
+        Json(OcpiResponse::success({
+            let mut own = cfg.own_credentials.clone();
+            own.token = token;
+            own
+        }))
+        .into_response()
     }
 
     async fn credentials_2_3_0_post(
@@ -7262,15 +7938,20 @@ pub mod http {
         headers: HeaderMap,
         Json(body): Json<Credentials230>,
     ) -> Response {
-        let token = match extract_token(&headers) {
-            Some(t) => t,
-            None => return credentials_2_3_0_unauthorized(),
+        let known = |t: &str| cfg.is_registered(t) || cfg.is_token_a(t);
+        let Some(token) = bearer(&headers, known) else {
+            return credentials_2_3_0_unauthorized();
         };
-        // Keyed by the issued Token C (`own_credentials.token`): the Sender
-        // switches to Token C for every subsequent request, so that — not the
-        // bootstrap Token A bearer — must authenticate afterwards. Reject
-        // re-registration (the Sender should PUT to rotate) before the fetch-back.
-        if cfg.is_registered(cfg.own_credentials.token.as_str()) {
+        // A registered party posting again must use PUT. Anyone else needs a
+        // Token A this server issued: checked before the fetch-back, so a
+        // stranger cannot make the server request a URL of their choosing.
+        if cfg.is_registered(&token) {
+            return credentials_2_3_0_method_not_allowed("already registered");
+        }
+        if !cfg.is_token_a(&token) {
+            return credentials_2_3_0_unauthorized();
+        }
+        if cfg.has_registration() {
             return credentials_2_3_0_method_not_allowed("already registered");
         }
         // §POST: the receiver fetches the sender's endpoints for the registered
@@ -7280,15 +7961,18 @@ pub mod http {
             Ok(endpoints) => endpoints,
             Err(_) => return credentials_2_3_0_unable_to_use_client(),
         };
-        match cfg.register_with_endpoints(cfg.own_credentials.token.as_str(), body, endpoints) {
+        // "The server must generate a new credentials token" (credentials.asciidoc,
+        // POST): a Token C is never reused, so a revoked one stays revoked.
+        let Some(token_c) = new_token_c() else {
+            return credentials_2_3_0_server_error();
+        };
+        match cfg.register_issued(&token_c, body, endpoints) {
             Ok(()) => {
-                // Burn the single-use bootstrap Token A once the Sender holds
-                // Token C. Guard against a misconfiguration where Token C equals
-                // the bearer, which would otherwise undo the registration.
-                if token.as_str() != cfg.own_credentials.token.as_str() {
-                    cfg.invalidate(token.as_str());
-                }
-                Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response()
+                // Token A is single use.
+                cfg.revoke_token_a(&token);
+                let mut own = cfg.own_credentials.clone();
+                own.token = token_c;
+                Json(OcpiResponse::success(own)).into_response()
             }
             Err(ServerError::AlreadyRegistered) => {
                 credentials_2_3_0_method_not_allowed("already registered")
@@ -7302,7 +7986,7 @@ pub mod http {
         headers: HeaderMap,
         Json(body): Json<Credentials230>,
     ) -> Response {
-        let token = match extract_token(&headers) {
+        let token = match bearer(&headers, |t| cfg.is_registered(t)) {
             Some(t) => t,
             None => return credentials_2_3_0_unauthorized(),
         };
@@ -7315,8 +7999,16 @@ pub mod http {
             Ok(endpoints) => endpoints,
             Err(_) => return credentials_2_3_0_unable_to_use_client(),
         };
-        match cfg.update_with_endpoints(cfg.own_credentials.token.as_str(), body, endpoints) {
-            Ok(()) => Json(OcpiResponse::success(cfg.own_credentials.clone())).into_response(),
+        // PUT also gets a new Token C; the one presented stops working.
+        let Some(token_c) = new_token_c() else {
+            return credentials_2_3_0_server_error();
+        };
+        match cfg.rotate(&token, &token_c, body, endpoints) {
+            Ok(()) => {
+                let mut own = cfg.own_credentials.clone();
+                own.token = token_c;
+                Json(OcpiResponse::success(own)).into_response()
+            }
             Err(ServerError::NotRegistered) => {
                 credentials_2_3_0_method_not_allowed("not registered")
             }
@@ -7328,7 +8020,7 @@ pub mod http {
         State(cfg): State<Arc<Credentials230Config>>,
         headers: HeaderMap,
     ) -> Response {
-        let token = match extract_token(&headers) {
+        let token = match bearer(&headers, |t| cfg.is_registered(t)) {
             Some(t) => t,
             None => return credentials_2_3_0_unauthorized(),
         };
@@ -7356,18 +8048,23 @@ pub mod http {
     /// OCPI routing headers (`OCPI-from/to-party-id/country-code`) are accepted
     /// on all routes; they are not enforced at this layer and can be validated
     /// by middleware in production deployments.
-    pub fn sessions_router(config: Arc<SessionsConfig>) -> Router {
-        Router::new()
-            .route("/sessions", get(sessions_list))
-            .route(
-                "/sessions/{session_id}/charging_preferences",
-                put(sessions_charging_preferences),
-            )
-            .route(
-                "/sessions/{country_code}/{party_id}/{session_id}",
-                get(sessions_get).put(sessions_put).patch(sessions_patch),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn sessions_router(config: Arc<SessionsConfig>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/sessions", get(sessions_list))
+                .route(
+                    "/sessions/{session_id}/charging_preferences",
+                    put(sessions_charging_preferences),
+                )
+                .route(
+                    "/sessions/{country_code}/{party_id}/{session_id}",
+                    get(sessions_get).put(sessions_put).patch(sessions_patch),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn sessions_list(
@@ -7507,16 +8204,21 @@ pub mod http {
     /// carry the `{country_code}/{party_id}/{session_id}` segments. There is
     /// **no** `charging_preferences` route (a 2.2 addition). Only the payload
     /// is the 2.1.1 [`Session2111`] shape.
-    pub fn sessions_2_1_1_router(config: Arc<Sessions2111Config>) -> Router {
-        Router::new()
-            .route("/sessions", get(sessions_2_1_1_list))
-            .route(
-                "/sessions/{country_code}/{party_id}/{session_id}",
-                get(sessions_2_1_1_get)
-                    .put(sessions_2_1_1_put)
-                    .patch(sessions_2_1_1_patch),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn sessions_2_1_1_router(config: Arc<Sessions2111Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/sessions", get(sessions_2_1_1_list))
+                .route(
+                    "/sessions/{country_code}/{party_id}/{session_id}",
+                    get(sessions_2_1_1_get)
+                        .put(sessions_2_1_1_put)
+                        .patch(sessions_2_1_1_patch),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn sessions_2_1_1_list(
@@ -7620,11 +8322,16 @@ pub mod http {
     ///
     /// OCPI routing headers (`OCPI-from/to-party-id/country-code`) are accepted
     /// on all routes; they are not enforced at this layer.
-    pub fn cdrs_router(config: Arc<CdrsConfig>) -> Router {
-        Router::new()
-            .route("/cdrs", get(cdrs_list).post(cdrs_post))
-            .route("/cdrs/{cdr_id}", get(cdrs_get))
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn cdrs_router(config: Arc<CdrsConfig>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/cdrs", get(cdrs_list).post(cdrs_post))
+                .route("/cdrs/{cdr_id}", get(cdrs_get))
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn cdrs_list(
@@ -7704,11 +8411,16 @@ pub mod http {
     ///   `201 Created` with a `Location` header pointing to the stored CDR.
     ///
     /// Only the payload is the 2.1.1 [`Cdr2111`] shape.
-    pub fn cdrs_2_1_1_router(config: Arc<Cdrs2111Config>) -> Router {
-        Router::new()
-            .route("/cdrs", get(cdrs_2_1_1_list).post(cdrs_2_1_1_post))
-            .route("/cdrs/{cdr_id}", get(cdrs_2_1_1_get))
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn cdrs_2_1_1_router(config: Arc<Cdrs2111Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/cdrs", get(cdrs_2_1_1_list).post(cdrs_2_1_1_post))
+                .route("/cdrs/{cdr_id}", get(cdrs_2_1_1_get))
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn cdrs_2_1_1_list(
@@ -7796,11 +8508,16 @@ pub mod http {
     /// Only the payload is the 2.2 [`Cdr22`] shape (a `CdrToken` with no
     /// `country_code`/`party_id`, a `Cdr` with no `home_charging_compensation`,
     /// a `CdrLocation` with a required `postal_code` and no `state`).
-    pub fn cdrs_2_2_router(config: Arc<Cdrs22Config>) -> Router {
-        Router::new()
-            .route("/cdrs", get(cdrs_2_2_list).post(cdrs_2_2_post))
-            .route("/cdrs/{cdr_id}", get(cdrs_2_2_get))
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn cdrs_2_2_router(config: Arc<Cdrs22Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/cdrs", get(cdrs_2_2_list).post(cdrs_2_2_post))
+                .route("/cdrs/{cdr_id}", get(cdrs_2_2_get))
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn cdrs_2_2_list(
@@ -7896,22 +8613,27 @@ pub mod http {
     /// OCPI routing headers (`OCPI-from/to-party-id/country-code`) are accepted
     /// on all routes; they are not enforced at this layer. The PTP-side **Sender**
     /// interface (the CPO→PTP client getters) is a separate follow-up slice.
-    pub fn payments_2_3_0_router(config: Arc<Payments230Config>) -> Router {
-        Router::new()
-            .route("/payments/terminals", post(payments_2_3_0_post_terminal))
-            .route(
-                "/payments/terminals/{terminal_id}",
-                get(payments_2_3_0_get_terminal),
-            )
-            .route(
-                "/payments/financial-advice-confirmations",
-                post(payments_2_3_0_post_confirmation),
-            )
-            .route(
-                "/payments/financial-advice-confirmations/{id}",
-                get(payments_2_3_0_get_confirmation),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn payments_2_3_0_router(config: Arc<Payments230Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/payments/terminals", post(payments_2_3_0_post_terminal))
+                .route(
+                    "/payments/terminals/{terminal_id}",
+                    get(payments_2_3_0_get_terminal),
+                )
+                .route(
+                    "/payments/financial-advice-confirmations",
+                    post(payments_2_3_0_post_confirmation),
+                )
+                .route(
+                    "/payments/financial-advice-confirmations/{id}",
+                    get(payments_2_3_0_get_confirmation),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn payments_2_3_0_get_terminal(
@@ -7992,14 +8714,19 @@ pub mod http {
     ///
     /// OCPI routing headers (`OCPI-from/to-party-id/country-code`) are accepted
     /// on all routes; they are not enforced at this layer.
-    pub fn tariffs_router(config: Arc<TariffsConfig>) -> Router {
-        Router::new()
-            .route("/tariffs", get(tariffs_list))
-            .route(
-                "/tariffs/{country_code}/{party_id}/{tariff_id}",
-                get(tariffs_get).put(tariffs_put).delete(tariffs_delete),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn tariffs_router(config: Arc<TariffsConfig>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/tariffs", get(tariffs_list))
+                .route(
+                    "/tariffs/{country_code}/{party_id}/{tariff_id}",
+                    get(tariffs_get).put(tariffs_put).delete(tariffs_delete),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn tariffs_list(
@@ -8104,16 +8831,21 @@ pub mod http {
     /// Paths are identical to 2.2.1; only the [`Tariff2111`] object shape
     /// differs. The 2.1.1 Receiver `PATCH` (partial updates, §11.2.2) is
     /// deferred for parity with [`tariffs_router`].
-    pub fn tariffs_2_1_1_router(config: Arc<Tariffs2111Config>) -> Router {
-        Router::new()
-            .route("/tariffs", get(tariffs_2_1_1_list))
-            .route(
-                "/tariffs/{country_code}/{party_id}/{tariff_id}",
-                get(tariffs_2_1_1_get)
-                    .put(tariffs_2_1_1_put)
-                    .delete(tariffs_2_1_1_delete),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn tariffs_2_1_1_router(config: Arc<Tariffs2111Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/tariffs", get(tariffs_2_1_1_list))
+                .route(
+                    "/tariffs/{country_code}/{party_id}/{tariff_id}",
+                    get(tariffs_2_1_1_get)
+                        .put(tariffs_2_1_1_put)
+                        .delete(tariffs_2_1_1_delete),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn tariffs_2_1_1_list(
@@ -8222,16 +8954,21 @@ pub mod http {
     /// stored and re-served intact; a `total_cost` missing the required
     /// `before_taxes` is rejected on the `PUT` deserialize before it reaches the
     /// store.
-    pub fn sessions_2_3_0_router(config: Arc<Sessions230Config>) -> Router {
-        Router::new()
-            .route("/sessions", get(sessions_2_3_0_list))
-            .route(
-                "/sessions/{country_code}/{party_id}/{session_id}",
-                get(sessions_2_3_0_get)
-                    .put(sessions_2_3_0_put)
-                    .patch(sessions_2_3_0_patch),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn sessions_2_3_0_router(config: Arc<Sessions230Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/sessions", get(sessions_2_3_0_list))
+                .route(
+                    "/sessions/{country_code}/{party_id}/{session_id}",
+                    get(sessions_2_3_0_get)
+                        .put(sessions_2_3_0_put)
+                        .patch(sessions_2_3_0_patch),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn sessions_2_3_0_list(
@@ -8339,11 +9076,16 @@ pub mod http {
     /// survives the hop. A `POST` body omitting the required `total_cost` (or a
     /// `total_cost` omitting `before_taxes`) is rejected on deserialize by the
     /// `Json` extractor before it reaches the store.
-    pub fn cdrs_2_3_0_router(config: Arc<Cdrs230Config>) -> Router {
-        Router::new()
-            .route("/cdrs", get(cdrs_2_3_0_list).post(cdrs_2_3_0_post))
-            .route("/cdrs/{cdr_id}", get(cdrs_2_3_0_get))
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn cdrs_2_3_0_router(config: Arc<Cdrs230Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/cdrs", get(cdrs_2_3_0_list).post(cdrs_2_3_0_post))
+                .route("/cdrs/{cdr_id}", get(cdrs_2_3_0_get))
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn cdrs_2_3_0_list(
@@ -8431,16 +9173,21 @@ pub mod http {
     /// `tax_included` is rejected on deserialize before it reaches the store. The
     /// 2.3.0 Receiver `PATCH` (partial updates) is deferred for parity with
     /// [`tariffs_router`] / [`tariffs_2_1_1_router`], which also omit it.
-    pub fn tariffs_2_3_0_router(config: Arc<Tariffs230Config>) -> Router {
-        Router::new()
-            .route("/tariffs", get(tariffs_2_3_0_list))
-            .route(
-                "/tariffs/{country_code}/{party_id}/{tariff_id}",
-                get(tariffs_2_3_0_get)
-                    .put(tariffs_2_3_0_put)
-                    .delete(tariffs_2_3_0_delete),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn tariffs_2_3_0_router(config: Arc<Tariffs230Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/tariffs", get(tariffs_2_3_0_list))
+                .route(
+                    "/tariffs/{country_code}/{party_id}/{tariff_id}",
+                    get(tariffs_2_3_0_get)
+                        .put(tariffs_2_3_0_put)
+                        .delete(tariffs_2_3_0_delete),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn tariffs_2_3_0_list(
@@ -8544,15 +9291,20 @@ pub mod http {
     ///
     /// OCPI routing headers (`OCPI-from/to-party-id/country-code`) are accepted
     /// on all routes; they are not enforced at this layer.
-    pub fn tokens_router(config: Arc<TokensConfig>) -> Router {
-        Router::new()
-            .route("/tokens", get(tokens_list))
-            .route(
-                "/tokens/{country_code}/{party_id}/{token_uid}",
-                get(tokens_get).put(tokens_put).patch(tokens_patch),
-            )
-            .route("/tokens/{token_uid}/authorize", post(tokens_authorize))
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn tokens_router(config: Arc<TokensConfig>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/tokens", get(tokens_list))
+                .route(
+                    "/tokens/{country_code}/{party_id}/{token_uid}",
+                    get(tokens_get).put(tokens_put).patch(tokens_patch),
+                )
+                .route("/tokens/{token_uid}/authorize", post(tokens_authorize))
+                .with_state(config),
+            auth,
+        )
     }
 
     #[derive(ocpi_types::serde::Deserialize)]
@@ -8704,20 +9456,25 @@ pub mod http {
     /// - `POST  /tokens/{token_uid}/authorize` — real-time authorize
     ///
     /// The `?type=` query selects the [`TokenType2111`] (defaults to `RFID`).
-    pub fn tokens_2_1_1_router(config: Arc<Tokens2111Config>) -> Router {
-        Router::new()
-            .route("/tokens", get(tokens_2_1_1_list))
-            .route(
-                "/tokens/{country_code}/{party_id}/{token_uid}",
-                get(tokens_2_1_1_get)
-                    .put(tokens_2_1_1_put)
-                    .patch(tokens_2_1_1_patch),
-            )
-            .route(
-                "/tokens/{token_uid}/authorize",
-                post(tokens_2_1_1_authorize),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn tokens_2_1_1_router(config: Arc<Tokens2111Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/tokens", get(tokens_2_1_1_list))
+                .route(
+                    "/tokens/{country_code}/{party_id}/{token_uid}",
+                    get(tokens_2_1_1_get)
+                        .put(tokens_2_1_1_put)
+                        .patch(tokens_2_1_1_patch),
+                )
+                .route(
+                    "/tokens/{token_uid}/authorize",
+                    post(tokens_2_1_1_authorize),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     #[derive(ocpi_types::serde::Deserialize)]
@@ -8871,18 +9628,23 @@ pub mod http {
     ///
     /// The default [`CommandsConfig`] responds `NOT_SUPPORTED` to every command.
     /// Wire a custom implementation for real CPO/OCPP bridging.
-    pub fn commands_router(config: Arc<CommandsConfig>) -> Router {
-        Router::new()
-            .route(
-                "/commands/CANCEL_RESERVATION",
-                post(cmds_cancel_reservation),
-            )
-            .route("/commands/RESERVE_NOW", post(cmds_reserve_now))
-            .route("/commands/START_SESSION", post(cmds_start_session))
-            .route("/commands/STOP_SESSION", post(cmds_stop_session))
-            .route("/commands/UNLOCK_CONNECTOR", post(cmds_unlock_connector))
-            .route("/commands/{command_type}/result", post(cmds_receive_result))
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn commands_router(config: Arc<CommandsConfig>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route(
+                    "/commands/CANCEL_RESERVATION",
+                    post(cmds_cancel_reservation),
+                )
+                .route("/commands/RESERVE_NOW", post(cmds_reserve_now))
+                .route("/commands/START_SESSION", post(cmds_start_session))
+                .route("/commands/STOP_SESSION", post(cmds_stop_session))
+                .route("/commands/UNLOCK_CONNECTOR", post(cmds_unlock_connector))
+                .route("/commands/{command_type}/result", post(cmds_receive_result))
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn cmds_cancel_reservation(
@@ -9022,20 +9784,25 @@ pub mod http {
     ///
     /// The default [`Commands2111Config`] responds `NOT_SUPPORTED` to every
     /// command. Wire a custom implementation for real CPO/OCPP bridging.
-    pub fn commands_2_1_1_router(config: Arc<Commands2111Config>) -> Router {
-        Router::new()
-            .route("/commands/RESERVE_NOW", post(cmds_2111_reserve_now))
-            .route("/commands/START_SESSION", post(cmds_2111_start_session))
-            .route("/commands/STOP_SESSION", post(cmds_2111_stop_session))
-            .route(
-                "/commands/UNLOCK_CONNECTOR",
-                post(cmds_2111_unlock_connector),
-            )
-            .route(
-                "/commands/{command_type}/result",
-                post(cmds_2111_receive_result),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn commands_2_1_1_router(config: Arc<Commands2111Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/commands/RESERVE_NOW", post(cmds_2111_reserve_now))
+                .route("/commands/START_SESSION", post(cmds_2111_start_session))
+                .route("/commands/STOP_SESSION", post(cmds_2111_stop_session))
+                .route(
+                    "/commands/UNLOCK_CONNECTOR",
+                    post(cmds_2111_unlock_connector),
+                )
+                .route(
+                    "/commands/{command_type}/result",
+                    post(cmds_2111_receive_result),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn cmds_2111_reserve_now(
@@ -9211,7 +9978,10 @@ pub mod http {
 
         #[test]
         fn router_constructs_without_panic() {
-            let _router = commands_2_1_1_router(Arc::new(Commands2111Config::new()));
+            let _router = commands_2_1_1_router(
+                Arc::new(Commands2111Config::new()),
+                crate::http::Auth::disabled(),
+            );
         }
     }
 
@@ -9236,21 +10006,26 @@ pub mod http {
     ///
     /// The default [`Commands22Config`] responds `NOT_SUPPORTED` to every command.
     /// Wire a custom implementation for real CPO/OCPP bridging.
-    pub fn commands_2_2_router(config: Arc<Commands22Config>) -> Router {
-        Router::new()
-            .route(
-                "/commands/CANCEL_RESERVATION",
-                post(cmds_22_cancel_reservation),
-            )
-            .route("/commands/RESERVE_NOW", post(cmds_22_reserve_now))
-            .route("/commands/START_SESSION", post(cmds_22_start_session))
-            .route("/commands/STOP_SESSION", post(cmds_22_stop_session))
-            .route("/commands/UNLOCK_CONNECTOR", post(cmds_22_unlock_connector))
-            .route(
-                "/commands/{command_type}/result",
-                post(cmds_22_receive_result),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn commands_2_2_router(config: Arc<Commands22Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route(
+                    "/commands/CANCEL_RESERVATION",
+                    post(cmds_22_cancel_reservation),
+                )
+                .route("/commands/RESERVE_NOW", post(cmds_22_reserve_now))
+                .route("/commands/START_SESSION", post(cmds_22_start_session))
+                .route("/commands/STOP_SESSION", post(cmds_22_stop_session))
+                .route("/commands/UNLOCK_CONNECTOR", post(cmds_22_unlock_connector))
+                .route(
+                    "/commands/{command_type}/result",
+                    post(cmds_22_receive_result),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn cmds_22_cancel_reservation(
@@ -9474,7 +10249,10 @@ pub mod http {
 
         #[test]
         fn router_constructs_without_panic() {
-            let _router = commands_2_2_router(Arc::new(Commands22Config::new()));
+            let _router = commands_2_2_router(
+                Arc::new(Commands22Config::new()),
+                crate::http::Auth::disabled(),
+            );
         }
     }
 
@@ -9518,27 +10296,32 @@ pub mod http {
     /// with the receiver `SetChargingProfile` `PUT` but carries a different body
     /// and is implemented by a different market role. Mount
     /// [`charging_profiles_sender_router`] for the SCSP/eMSP Sender interface.
-    pub fn charging_profiles_router(config: Arc<ChargingProfilesConfig>) -> Router {
-        Router::new()
-            .route(
-                "/chargingprofiles/{session_id}",
-                get(cp_get_active)
-                    .put(cp_set_profile)
-                    .delete(cp_clear_profile),
-            )
-            .route(
-                "/chargingprofiles/{session_id}/activeprofile",
-                post(cp_receive_active_result),
-            )
-            .route(
-                "/chargingprofiles/{session_id}/result",
-                post(cp_receive_profile_result),
-            )
-            .route(
-                "/chargingprofiles/{session_id}/clearprofile",
-                post(cp_receive_clear_result),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn charging_profiles_router(config: Arc<ChargingProfilesConfig>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route(
+                    "/chargingprofiles/{session_id}",
+                    get(cp_get_active)
+                        .put(cp_set_profile)
+                        .delete(cp_clear_profile),
+                )
+                .route(
+                    "/chargingprofiles/{session_id}/activeprofile",
+                    post(cp_receive_active_result),
+                )
+                .route(
+                    "/chargingprofiles/{session_id}/result",
+                    post(cp_receive_profile_result),
+                )
+                .route(
+                    "/chargingprofiles/{session_id}/clearprofile",
+                    post(cp_receive_clear_result),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn cp_get_active(
@@ -9670,25 +10453,33 @@ pub mod http {
     /// update.
     ///
     /// Spec: `mod_charging_profiles.asciidoc` §Sender Interface.
-    pub fn charging_profiles_sender_router(config: Arc<ChargingProfilesConfig>) -> Router {
-        Router::new()
-            .route(
-                "/chargingprofiles/{session_id}",
-                put(cp_receive_active_update),
-            )
-            .route(
-                "/chargingprofiles/{session_id}/activeprofile",
-                post(cp_receive_active_result),
-            )
-            .route(
-                "/chargingprofiles/{session_id}/result",
-                post(cp_receive_profile_result),
-            )
-            .route(
-                "/chargingprofiles/{session_id}/clearprofile",
-                post(cp_receive_clear_result),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn charging_profiles_sender_router(
+        config: Arc<ChargingProfilesConfig>,
+        auth: Auth,
+    ) -> Router {
+        secure(
+            Router::new()
+                .route(
+                    "/chargingprofiles/{session_id}",
+                    put(cp_receive_active_update),
+                )
+                .route(
+                    "/chargingprofiles/{session_id}/activeprofile",
+                    post(cp_receive_active_result),
+                )
+                .route(
+                    "/chargingprofiles/{session_id}/result",
+                    post(cp_receive_profile_result),
+                )
+                .route(
+                    "/chargingprofiles/{session_id}/clearprofile",
+                    post(cp_receive_clear_result),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn cp_receive_active_update(
@@ -9723,14 +10514,19 @@ pub mod http {
     /// - `GET  /clientinfo` — paginated list (Sender/Hub interface)
     /// - `GET  /clientinfo/{country_code}/{party_id}` — single entry (Receiver)
     /// - `PUT  /clientinfo/{country_code}/{party_id}` — upsert (Receiver)
-    pub fn hub_client_info_router(config: Arc<HubClientInfoConfig>) -> Router {
-        Router::new()
-            .route("/clientinfo", get(hub_client_info_list))
-            .route(
-                "/clientinfo/{country_code}/{party_id}",
-                get(hub_client_info_get).put(hub_client_info_put),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn hub_client_info_router(config: Arc<HubClientInfoConfig>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/clientinfo", get(hub_client_info_list))
+                .route(
+                    "/clientinfo/{country_code}/{party_id}",
+                    get(hub_client_info_get).put(hub_client_info_put),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn hub_client_info_list(
@@ -9813,22 +10609,27 @@ pub mod http {
     /// are not enforced at this layer and can be validated by middleware.
     ///
     /// Spec: `specs/ocpi/2.2.1/mod_locations.asciidoc` — §Receiver Interface.
-    pub fn locations_router(config: Arc<LocationsConfig>) -> Router {
-        Router::new()
-            .route("/locations", get(locations_list))
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}",
-                get(location_get).put(location_put).patch(location_patch),
-            )
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}",
-                get(evse_get).put(evse_put).patch(evse_patch),
-            )
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}/{connector_id}",
-                get(connector_get).put(connector_put).patch(connector_patch),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn locations_router(config: Arc<LocationsConfig>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/locations", get(locations_list))
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}",
+                    get(location_get).put(location_put).patch(location_patch),
+                )
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}",
+                    get(evse_get).put(evse_put).patch(evse_patch),
+                )
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}/{connector_id}",
+                    get(connector_get).put(connector_put).patch(connector_patch),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     /// `404 Not Found` with OCPI status `2003` (Unknown Location).
@@ -10052,27 +10853,32 @@ pub mod http {
     /// `OcpiClient::get_locations_2_1_1`.
     ///
     /// Spec: OCPI 2.1.1 — *Locations* module, §2.2 eMSP Interface.
-    pub fn locations_2_1_1_router(config: Arc<Locations2111Config>) -> Router {
-        Router::new()
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}",
-                get(location_2_1_1_get)
-                    .put(location_2_1_1_put)
-                    .patch(location_2_1_1_patch),
-            )
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}",
-                get(evse_2_1_1_get)
-                    .put(evse_2_1_1_put)
-                    .patch(evse_2_1_1_patch),
-            )
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}/{connector_id}",
-                get(connector_2_1_1_get)
-                    .put(connector_2_1_1_put)
-                    .patch(connector_2_1_1_patch),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn locations_2_1_1_router(config: Arc<Locations2111Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}",
+                    get(location_2_1_1_get)
+                        .put(location_2_1_1_put)
+                        .patch(location_2_1_1_patch),
+                )
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}",
+                    get(evse_2_1_1_get)
+                        .put(evse_2_1_1_put)
+                        .patch(evse_2_1_1_patch),
+                )
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}/{connector_id}",
+                    get(connector_2_1_1_get)
+                        .put(connector_2_1_1_put)
+                        .patch(connector_2_1_1_patch),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn location_2_1_1_get(
@@ -10242,19 +11048,24 @@ pub mod http {
     /// same server path.
     ///
     /// Spec: OCPI 2.1.1 — *Locations* module, §2.1 CPO (Sender) Interface.
-    pub fn locations_2_1_1_sender_router(config: Arc<Locations2111Config>) -> Router {
-        Router::new()
-            .route("/locations", get(locations_2_1_1_list))
-            .route("/locations/{location_id}", get(location_2_1_1_sender_get))
-            .route(
-                "/locations/{location_id}/{evse_uid}",
-                get(evse_2_1_1_sender_get),
-            )
-            .route(
-                "/locations/{location_id}/{evse_uid}/{connector_id}",
-                get(connector_2_1_1_sender_get),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn locations_2_1_1_sender_router(config: Arc<Locations2111Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/locations", get(locations_2_1_1_list))
+                .route("/locations/{location_id}", get(location_2_1_1_sender_get))
+                .route(
+                    "/locations/{location_id}/{evse_uid}",
+                    get(evse_2_1_1_sender_get),
+                )
+                .route(
+                    "/locations/{location_id}/{evse_uid}/{connector_id}",
+                    get(connector_2_1_1_sender_get),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn locations_2_1_1_list(
@@ -10346,25 +11157,30 @@ pub mod http {
     /// sender role, served by the separate [`locations_2_2_sender_router`].
     ///
     /// Spec: OCPI 2.2 — *Locations* module, eMSP (Receiver) Interface.
-    pub fn locations_2_2_router(config: Arc<Locations22Config>) -> Router {
-        Router::new()
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}",
-                get(location_2_2_get)
-                    .put(location_2_2_put)
-                    .patch(location_2_2_patch),
-            )
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}",
-                get(evse_2_2_get).put(evse_2_2_put).patch(evse_2_2_patch),
-            )
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}/{connector_id}",
-                get(connector_2_2_get)
-                    .put(connector_2_2_put)
-                    .patch(connector_2_2_patch),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn locations_2_2_router(config: Arc<Locations22Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}",
+                    get(location_2_2_get)
+                        .put(location_2_2_put)
+                        .patch(location_2_2_patch),
+                )
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}",
+                    get(evse_2_2_get).put(evse_2_2_put).patch(evse_2_2_patch),
+                )
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}/{connector_id}",
+                    get(connector_2_2_get)
+                        .put(connector_2_2_put)
+                        .patch(connector_2_2_patch),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn location_2_2_get(
@@ -10532,19 +11348,24 @@ pub mod http {
     /// server path.
     ///
     /// Spec: OCPI 2.2 — *Locations* module, CPO (Sender) Interface.
-    pub fn locations_2_2_sender_router(config: Arc<Locations22Config>) -> Router {
-        Router::new()
-            .route("/locations", get(locations_2_2_list))
-            .route("/locations/{location_id}", get(location_2_2_sender_get))
-            .route(
-                "/locations/{location_id}/{evse_uid}",
-                get(evse_2_2_sender_get),
-            )
-            .route(
-                "/locations/{location_id}/{evse_uid}/{connector_id}",
-                get(connector_2_2_sender_get),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn locations_2_2_sender_router(config: Arc<Locations22Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/locations", get(locations_2_2_list))
+                .route("/locations/{location_id}", get(location_2_2_sender_get))
+                .route(
+                    "/locations/{location_id}/{evse_uid}",
+                    get(evse_2_2_sender_get),
+                )
+                .route(
+                    "/locations/{location_id}/{evse_uid}/{connector_id}",
+                    get(connector_2_2_sender_get),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn locations_2_2_list(
@@ -10643,27 +11464,32 @@ pub mod http {
     ///
     /// Spec: OCPI 2.3.0 — *Locations* module, eMSP (Receiver) Interface
     /// (`specs/ocpi/2.3.0/mod_locations.asciidoc`).
-    pub fn locations_2_3_0_router(config: Arc<Locations230Config>) -> Router {
-        Router::new()
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}",
-                get(location_2_3_0_get)
-                    .put(location_2_3_0_put)
-                    .patch(location_2_3_0_patch),
-            )
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}",
-                get(evse_2_3_0_get)
-                    .put(evse_2_3_0_put)
-                    .patch(evse_2_3_0_patch),
-            )
-            .route(
-                "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}/{connector_id}",
-                get(connector_2_3_0_get)
-                    .put(connector_2_3_0_put)
-                    .patch(connector_2_3_0_patch),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn locations_2_3_0_router(config: Arc<Locations230Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}",
+                    get(location_2_3_0_get)
+                        .put(location_2_3_0_put)
+                        .patch(location_2_3_0_patch),
+                )
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}",
+                    get(evse_2_3_0_get)
+                        .put(evse_2_3_0_put)
+                        .patch(evse_2_3_0_patch),
+                )
+                .route(
+                    "/locations/{country_code}/{party_id}/{location_id}/{evse_uid}/{connector_id}",
+                    get(connector_2_3_0_get)
+                        .put(connector_2_3_0_put)
+                        .patch(connector_2_3_0_patch),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn location_2_3_0_get(
@@ -10835,19 +11661,24 @@ pub mod http {
     ///
     /// Spec: OCPI 2.3.0 — *Locations* module, CPO (Sender) Interface
     /// (`specs/ocpi/2.3.0/mod_locations.asciidoc`).
-    pub fn locations_2_3_0_sender_router(config: Arc<Locations230Config>) -> Router {
-        Router::new()
-            .route("/locations", get(locations_2_3_0_list))
-            .route("/locations/{location_id}", get(location_2_3_0_sender_get))
-            .route(
-                "/locations/{location_id}/{evse_uid}",
-                get(evse_2_3_0_sender_get),
-            )
-            .route(
-                "/locations/{location_id}/{evse_uid}/{connector_id}",
-                get(connector_2_3_0_sender_get),
-            )
-            .with_state(config)
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn locations_2_3_0_sender_router(config: Arc<Locations230Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/locations", get(locations_2_3_0_list))
+                .route("/locations/{location_id}", get(location_2_3_0_sender_get))
+                .route(
+                    "/locations/{location_id}/{evse_uid}",
+                    get(evse_2_3_0_sender_get),
+                )
+                .route(
+                    "/locations/{location_id}/{evse_uid}/{connector_id}",
+                    get(connector_2_3_0_sender_get),
+                )
+                .with_state(config),
+            auth,
+        )
     }
 
     async fn locations_2_3_0_list(
@@ -11221,34 +12052,35 @@ pub mod http {
         }
 
         #[test]
-        fn receiver_rejects_unknown_enum_values_on_deserialize() {
-            // 2.3.0 is an additive superset of 2.2.1, so it accepts every 2.2.1
-            // enum; the receiver's real guard is that a wholly *unknown* enum value
-            // is rejected on deserialize rather than silently coerced. An unknown
-            // `standard` fails to decode into the strict `Connector230`.
-            let bad_standard = ocpi_types::serde_json::json!({
+        fn receiver_keeps_open_enum_values_and_rejects_closed_ones() {
+            // `ConnectorType` is an OpenEnum in 2.3.0: a partner's own plug is
+            // kept. `PowerType` is a closed enum, so an unknown value is still
+            // rejected when the body is decoded.
+            let connector = ocpi_types::serde_json::json!({
                 "id": "1",
-                "standard": "NOT_A_REAL_PLUG",
+                "standard": "NOT_A_LISTED_PLUG",
                 "format": "SOCKET",
                 "power_type": "AC_3_PHASE",
                 "max_voltage": 400,
                 "max_amperage": 32,
                 "last_updated": "2024-06-01T10:00:00Z"
             });
+            let kept: Connector230 = ocpi_types::serde_json::from_value(connector.clone())
+                .expect("an unlisted ConnectorType is allowed");
+            assert_eq!(kept.standard.other(), Some("NOT_A_LISTED_PLUG"));
+
+            let mut closed = connector;
+            closed["power_type"] = ocpi_types::serde_json::json!("AC_9_PHASE");
             assert!(
-                ocpi_types::serde_json::from_value::<Connector230>(bad_standard).is_err(),
-                "2.3.0 Connector must reject an unknown ConnectorType"
+                ocpi_types::serde_json::from_value::<Connector230>(closed).is_err(),
+                "an unknown PowerType must be rejected"
             );
 
-            // An unknown ISO 15118 capability inside a full Location body is
-            // likewise rejected on the receiver path.
+            // The same inside a full Location body on the receiver path.
             let mut loc = ocpi_types::serde_json::to_value(sample_location_2_3_0()).unwrap();
             loc["evses"][0]["connectors"][0]["capabilities"] =
-                ocpi_types::serde_json::json!(["ISO_99999_MADE_UP"]);
-            assert!(
-                ocpi_types::serde_json::from_value::<Location230>(loc).is_err(),
-                "2.3.0 Location must reject an unknown Connector capability"
-            );
+                ocpi_types::serde_json::json!(["ACME_HANDSHAKE"]);
+            assert!(ocpi_types::serde_json::from_value::<Location230>(loc).is_ok());
         }
     }
 
@@ -11356,12 +12188,12 @@ pub mod http {
     // ── Credentials handler tests (#76) ────────────────────────────────────────
     //
     // Drive the axum handlers directly (no live socket) to assert the OCPI 2.2.1
-    // registration token semantics: the registry is keyed by the issued Token C
-    // (`own_credentials.token`), and the bootstrap Token A is burned on a
-    // successful POST. Spec: `specs/ocpi/2.2.1/credentials.asciidoc` §Registration.
+    // registration token semantics: a POST needs an issued Token A, which it
+    // spends, and answers with a new Token C. Spec: `specs/ocpi/2.2.1/credentials.asciidoc` §Registration.
     #[cfg(test)]
     mod credentials_tests {
         use super::*;
+        use crate::HasRegistration;
         use ocpi_types::{
             common::{BusinessDetails, CiString2, CiString3, Role},
             v2_2_1::CredentialsRole,
@@ -11392,10 +12224,18 @@ pub mod http {
             headers
         }
 
-        // The server hands back Token C; the sender bootstraps with Token A and
+        // The server issues Token C; the sender bootstraps with Token A and
         // offers its own Token B in the POST body (used only for the fetch-back).
         fn config() -> Arc<CredentialsConfig> {
-            Arc::new(CredentialsConfig::new(creds("TOKEN_C")))
+            let store = CredentialsConfig::new(creds("TOKEN_C"));
+            store.issue_token_a("TOKEN_A");
+            store.issue_token_a("TOKEN_A2");
+            Arc::new(store)
+        }
+
+        /// The Token C the store issued, or a bearer nobody holds.
+        fn token_c<C: HasRegistration>(cfg: &C) -> String {
+            cfg.token_c().unwrap_or_else(|| "not-registered".to_owned())
         }
 
         #[tokio::test]
@@ -11404,8 +12244,8 @@ pub mod http {
             let resp =
                 credentials_post(State(cfg.clone()), auth("TOKEN_A"), Json(creds("TOKEN_B"))).await;
             assert_eq!(resp.status(), StatusCode::OK);
-            // Registration is keyed by the issued Token C, not the bearer.
-            assert!(cfg.is_registered("TOKEN_C"));
+            // Registered under the issued Token C, not the bearer.
+            assert!(cfg.is_registered(&token_c(&cfg)));
             // The bootstrap Token A is burned; the sender's Token B is the
             // receiver→sender direction and never authenticates the receiver.
             assert!(!cfg.is_registered("TOKEN_A"));
@@ -11418,7 +12258,7 @@ pub mod http {
             credentials_post(State(cfg.clone()), auth("TOKEN_A"), Json(creds("TOKEN_B"))).await;
 
             // Token C → 200.
-            let ok = credentials_get(State(cfg.clone()), auth("TOKEN_C")).await;
+            let ok = credentials_get(State(cfg.clone()), auth(&token_c(&cfg))).await;
             assert_eq!(ok.status(), StatusCode::OK);
 
             // Burned Token A → 401.
@@ -11429,7 +12269,7 @@ pub mod http {
         #[tokio::test]
         async fn get_before_registration_is_401() {
             let cfg = config();
-            let resp = credentials_get(State(cfg.clone()), auth("TOKEN_C")).await;
+            let resp = credentials_get(State(cfg.clone()), auth(&token_c(&cfg))).await;
             assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
         }
 
@@ -11446,7 +12286,7 @@ pub mod http {
             )
             .await;
             assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
-            assert!(cfg.is_registered("TOKEN_C"));
+            assert!(cfg.is_registered(&token_c(&cfg)));
         }
 
         #[tokio::test]
@@ -11458,12 +12298,12 @@ pub mod http {
             // credentials and stays registered under Token C.
             let rotated = credentials_put(
                 State(cfg.clone()),
-                auth("TOKEN_C"),
+                auth(&token_c(&cfg)),
                 Json(creds("TOKEN_B_NEW")),
             )
             .await;
             assert_eq!(rotated.status(), StatusCode::OK);
-            assert!(cfg.is_registered("TOKEN_C"));
+            assert!(cfg.is_registered(&token_c(&cfg)));
 
             // PUT presenting the burned Token A is rejected as not registered.
             let stale = credentials_put(
@@ -11479,9 +12319,9 @@ pub mod http {
         async fn delete_with_token_c_unregisters() {
             let cfg = config();
             credentials_post(State(cfg.clone()), auth("TOKEN_A"), Json(creds("TOKEN_B"))).await;
-            let resp = credentials_delete(State(cfg.clone()), auth("TOKEN_C")).await;
+            let resp = credentials_delete(State(cfg.clone()), auth(&token_c(&cfg))).await;
             assert_eq!(resp.status(), StatusCode::OK);
-            assert!(!cfg.is_registered("TOKEN_C"));
+            assert!(cfg.registrations().is_empty());
         }
     }
 
@@ -11493,6 +12333,7 @@ pub mod http {
     #[cfg(test)]
     mod credentials_2_1_1_tests {
         use super::*;
+        use crate::HasRegistration;
         use crate::{
             Endpoint2111, FetchError, FetchFuture, LegacyVersionDetails, LegacyVersionFetcher,
         };
@@ -11524,7 +12365,15 @@ pub mod http {
         }
 
         fn config() -> Arc<Credentials2111Config> {
-            Arc::new(Credentials2111Config::new(creds("TOKEN_C")))
+            let store = Credentials2111Config::new(creds("TOKEN_C"));
+            store.issue_token_a("TOKEN_A");
+            store.issue_token_a("TOKEN_A2");
+            Arc::new(store)
+        }
+
+        /// The Token C the store issued, or a bearer nobody holds.
+        fn token_c<C: HasRegistration>(cfg: &C) -> String {
+            cfg.token_c().unwrap_or_else(|| "not-registered".to_owned())
         }
 
         #[tokio::test]
@@ -11534,7 +12383,7 @@ pub mod http {
                 credentials_2_1_1_post(State(cfg.clone()), auth("TOKEN_A"), Json(creds("TOKEN_B")))
                     .await;
             assert_eq!(resp.status(), StatusCode::OK);
-            assert!(cfg.is_registered("TOKEN_C"));
+            assert!(cfg.is_registered(&token_c(&cfg)));
             assert!(!cfg.is_registered("TOKEN_A"));
             assert!(!cfg.is_registered("TOKEN_B"));
         }
@@ -11545,7 +12394,7 @@ pub mod http {
             credentials_2_1_1_post(State(cfg.clone()), auth("TOKEN_A"), Json(creds("TOKEN_B")))
                 .await;
 
-            let ok = credentials_2_1_1_get(State(cfg.clone()), auth("TOKEN_C")).await;
+            let ok = credentials_2_1_1_get(State(cfg.clone()), auth(&token_c(&cfg))).await;
             assert_eq!(ok.status(), StatusCode::OK);
 
             let unauth = credentials_2_1_1_get(State(cfg.clone()), auth("TOKEN_A")).await;
@@ -11555,7 +12404,7 @@ pub mod http {
         #[tokio::test]
         async fn get_before_registration_is_401() {
             let cfg = config();
-            let resp = credentials_2_1_1_get(State(cfg.clone()), auth("TOKEN_C")).await;
+            let resp = credentials_2_1_1_get(State(cfg.clone()), auth(&token_c(&cfg))).await;
             assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
         }
 
@@ -11571,7 +12420,7 @@ pub mod http {
             )
             .await;
             assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
-            assert!(cfg.is_registered("TOKEN_C"));
+            assert!(cfg.is_registered(&token_c(&cfg)));
         }
 
         #[tokio::test]
@@ -11582,12 +12431,12 @@ pub mod http {
 
             let rotated = credentials_2_1_1_put(
                 State(cfg.clone()),
-                auth("TOKEN_C"),
+                auth(&token_c(&cfg)),
                 Json(creds("TOKEN_B_NEW")),
             )
             .await;
             assert_eq!(rotated.status(), StatusCode::OK);
-            assert!(cfg.is_registered("TOKEN_C"));
+            assert!(cfg.is_registered(&token_c(&cfg)));
 
             let stale = credentials_2_1_1_put(
                 State(cfg.clone()),
@@ -11603,17 +12452,20 @@ pub mod http {
             let cfg = config();
             credentials_2_1_1_post(State(cfg.clone()), auth("TOKEN_A"), Json(creds("TOKEN_B")))
                 .await;
-            let resp = credentials_2_1_1_delete(State(cfg.clone()), auth("TOKEN_C")).await;
+            let resp = credentials_2_1_1_delete(State(cfg.clone()), auth(&token_c(&cfg))).await;
             assert_eq!(resp.status(), StatusCode::OK);
-            assert!(!cfg.is_registered("TOKEN_C"));
+            assert!(cfg.registrations().is_empty());
         }
 
         #[tokio::test]
         async fn put_before_registration_is_405() {
             let cfg = config();
-            let resp =
-                credentials_2_1_1_put(State(cfg.clone()), auth("TOKEN_C"), Json(creds("TOKEN_B")))
-                    .await;
+            let resp = credentials_2_1_1_put(
+                State(cfg.clone()),
+                auth(&token_c(&cfg)),
+                Json(creds("TOKEN_B")),
+            )
+            .await;
             assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
         }
 
@@ -11667,14 +12519,16 @@ pub mod http {
         }
 
         fn config_with_fetcher(fail: bool) -> Arc<Credentials2111Config> {
-            Arc::new(Credentials2111Config::new_with_fetcher(
+            let store = Credentials2111Config::new_with_fetcher(
                 creds("TOKEN_C"),
                 vec![VersionNumber::V2_1_1],
                 Arc::new(StubLegacyFetcher {
                     details: stub_details(),
                     fail,
                 }),
-            ))
+            );
+            store.issue_token_a("TOKEN_A");
+            Arc::new(store)
         }
 
         #[tokio::test]
@@ -11685,7 +12539,7 @@ pub mod http {
                     .await;
             assert_eq!(resp.status(), StatusCode::OK);
             let stored = cfg
-                .get_endpoints("TOKEN_C")
+                .get_endpoints(&token_c(&cfg))
                 .expect("fetch-back stores endpoints under Token C");
             assert_eq!(stored.len(), 1);
             assert_eq!(stored[0].identifier, ModuleID::Locations);
@@ -11705,7 +12559,7 @@ pub mod http {
             let env: OcpiResponse<Credentials2111> = serde_json::from_slice(&body).unwrap();
             assert_eq!(env.status_code, OcpiStatusCode::UnableToUseClientApi);
             assert!(
-                !cfg.is_registered("TOKEN_C"),
+                cfg.registrations().is_empty(),
                 "a failed fetch-back must not register the party"
             );
         }
@@ -11715,9 +12569,9 @@ pub mod http {
             let cfg = config(); // built with `new` — no fetcher
             credentials_2_1_1_post(State(cfg.clone()), auth("TOKEN_A"), Json(creds("TOKEN_B")))
                 .await;
-            assert!(cfg.is_registered("TOKEN_C"));
+            assert!(cfg.is_registered(&token_c(&cfg)));
             assert!(
-                cfg.get_endpoints("TOKEN_C").is_none(),
+                cfg.get_endpoints(&token_c(&cfg)).is_none(),
                 "no fetcher → no stored catalogue (the #112 path)"
             );
         }
@@ -11746,6 +12600,7 @@ mod tests {
         },
         OcpiStatusCode,
     };
+    use rust_decimal::dec;
 
     fn make_session(id: &str, ts: DateTime<Utc>) -> Session {
         use ocpi_types::common::{CiString2, CiString3, CiString36};
@@ -12120,7 +12975,7 @@ mod tests {
             }],
             signed_data: None,
             total_cost: ocpi_types::common::Price {
-                excl_vat: 2.50,
+                excl_vat: dec!(2.50),
                 incl_vat: None,
             },
             total_fixed_cost: None,
@@ -12268,7 +13123,7 @@ mod tests {
             }],
             signed_data: None,
             total_cost: ocpi_types::common::Price {
-                excl_vat: 2.50,
+                excl_vat: dec!(2.50),
                 incl_vat: None,
             },
             total_fixed_cost: None,
@@ -12388,7 +13243,7 @@ mod tests {
             elements: vec![TariffElement {
                 price_components: vec![PriceComponent {
                     component_type: TariffDimensionType::Energy,
-                    price: 0.25,
+                    price: dec!(0.25),
                     vat: None,
                     step_size: 1,
                 }],
@@ -13353,9 +14208,10 @@ mod tests {
 
     #[test]
     fn charging_profiles_sender_router_constructs_without_panic() {
-        let _router = http::charging_profiles_sender_router(std::sync::Arc::new(
-            ChargingProfilesConfig::new(),
-        ));
+        let _router = http::charging_profiles_sender_router(
+            std::sync::Arc::new(ChargingProfilesConfig::new()),
+            crate::http::Auth::disabled(),
+        );
     }
 
     // ── HubClientInfoConfig tests ─────────────────────────────────────────────
@@ -13963,8 +14819,8 @@ mod tests {
             id: CiString36::try_from(id).unwrap(),
             authorization_reference: CiString36::try_from("AUTH-REF-1").unwrap(),
             total_costs: ocpi_types::common::Price {
-                excl_vat: 10.00,
-                incl_vat: Some(12.10),
+                excl_vat: dec!(10.00),
+                incl_vat: Some(dec!(12.10)),
             },
             currency: CiString3::try_from("EUR").unwrap(),
             eft_data: vec![CiString255::try_from("IBAN NL00BANK0123456789").unwrap()],

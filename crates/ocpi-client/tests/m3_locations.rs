@@ -143,7 +143,10 @@ async fn m3_locations_round_trip() {
         store.put(make_location(id, ts));
     }
     let (listener, base) = bind().await;
-    serve(listener, locations_router(store));
+    serve(
+        listener,
+        locations_router(store, ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
 
@@ -206,14 +209,12 @@ async fn m3_locations_round_trip() {
     let next_url = meta
         .next_url
         .expect("a Link: rel=next header must advertise the second page");
-    // The server emits a relative Link target (RFC 8288 §3 — resolved against the
-    // request URI); the client returns it verbatim, so the consumer resolves it
-    // against the endpoint origin, exactly as a real eMSP would.
+    // The server's Link target is relative (RFC 8288); the client resolves it
+    // against the URL of the page it came with.
     assert!(
-        next_url.starts_with('/'),
-        "next link is a relative reference, got {next_url:?}"
+        next_url.starts_with(&base),
+        "next link is absolute, got {next_url:?}"
     );
-    let next_url = format!("{base}{next_url}");
 
     // ── Follow the next-page link to drain the remaining Location. ──────────
     let (page2, meta2) = client

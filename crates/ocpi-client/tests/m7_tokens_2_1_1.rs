@@ -96,7 +96,10 @@ async fn m7_tokens_2_1_1_list_put_patch_authorize_round_trip() {
         store.put("NL", "TNM", uid, TokenType::Rfid, make_token(uid, true, ts));
     }
     let (listener, base) = bind().await;
-    serve(listener, tokens_2_1_1_router(store.clone()));
+    serve(
+        listener,
+        tokens_2_1_1_router(store.clone(), ocpi_server::http::Auth::disabled()),
+    );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
     let tokens_url = format!("{base}/tokens");

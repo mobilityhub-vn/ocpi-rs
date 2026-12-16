@@ -32,6 +32,7 @@
 //! than silently defaulted — faithful to the crate's core promise (*the
 //! unsupported case is rejected explicitly, never silently mangled*).
 
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 // ── Price ─────────────────────────────────────────────────────────────────────
@@ -47,7 +48,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Price {
     /// Price/Cost **excluding** taxes.
-    pub before_taxes: f64,
+    #[serde(with = "crate::decimal")]
+    pub before_taxes: Decimal,
     /// All taxes applicable to this price and relevant to the receiver of the
     /// Session or CDR. Empty when no tax applies (then omitted on the wire).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -74,9 +76,11 @@ pub struct TaxAmount {
     pub account_number: Option<String>,
     /// Tax percentage. Optional — not required in all countries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub percentage: Option<f64>,
+    #[serde(with = "crate::decimal::option")]
+    pub percentage: Option<Decimal>,
     /// The amount of money of this tax that is due.
-    pub amount: f64,
+    #[serde(with = "crate::decimal")]
+    pub amount: Decimal,
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -84,13 +88,14 @@ pub struct TaxAmount {
 #[cfg(test)]
 mod tests {
     use super::{Price, TaxAmount};
+    use rust_decimal::dec;
 
     #[test]
     fn tax_free_price_round_trips_and_omits_empty_taxes() {
         // A price with no applicable tax: `taxes` is empty, so it must not appear
         // on the wire (the 2.3.0 spec models it card. `*`).
         let p = Price {
-            before_taxes: 2.00,
+            before_taxes: dec!(2.00),
             taxes: vec![],
         };
         let json = serde_json::to_string(&p).unwrap();
@@ -115,13 +120,13 @@ mod tests {
             ]
         }"#;
         let price: Price = serde_json::from_str(json).unwrap();
-        assert_eq!(price.before_taxes, 10.00);
+        assert_eq!(price.before_taxes, dec!(10.00));
         assert_eq!(price.taxes.len(), 2);
         assert_eq!(price.taxes[0].name, "GST");
         assert_eq!(price.taxes[0].account_number, None);
         assert_eq!(price.taxes[1].name, "QST");
         assert_eq!(price.taxes[1].account_number.as_deref(), Some("1234567890"));
-        assert_eq!(price.taxes[1].percentage, Some(9.975));
+        assert_eq!(price.taxes[1].percentage, Some(dec!(9.975)));
 
         let out = serde_json::to_string(&price).unwrap();
         let back: Price = serde_json::from_str(&out).unwrap();
@@ -134,7 +139,7 @@ mod tests {
             name: "VAT".to_string(),
             account_number: None,
             percentage: None,
-            amount: 1.23,
+            amount: dec!(1.23),
         };
         let json = serde_json::to_string(&t).unwrap();
         assert!(!json.contains("account_number"));

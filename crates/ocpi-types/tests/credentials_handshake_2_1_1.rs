@@ -3,8 +3,7 @@
 //!
 //! Mirrors `credentials_handshake_2_2_1.rs`, but for the **flat** 2.1.1
 //! credentials object (no `roles` array, no `OCPI-to/from-*` routing headers).
-//! This is what `evlinked/charge-hub` needs to roam with CPOs/eMSPs still on
-//! 2.1.1.
+//! A party needs this to roam with CPOs and eMSPs still on 2.1.1.
 //!
 //! The 2.1.1 types are version-namespaced (`ocpi_types::v2_1_1::…`) rather than
 //! root-exported, because the primary 2.2.1 `Credentials` already owns the

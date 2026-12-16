@@ -13,6 +13,10 @@ ocpi-server  →  receiver traits + axum       →  depends on ocpi-types
 ocpi-cli     →  `ocpi` binary                →  depends on ocpi-client + ocpi-types
 ```
 
+The names above are the directories and import names. On crates.io the packages
+are `mobilityhub-ocpi-*` ([RELEASING.md](RELEASING.md)). `ocpi-client` also
+depends on `ocpi-server` for the `VersionFetcher` trait.
+
 - **`ocpi-types`** is transport-agnostic. It owns the response [envelope](crates/ocpi-types/src/envelope.rs)
   (`status_code` / `status_message` / `timestamp` / `data`), the canonical
   [status codes](crates/ocpi-types/src/status.rs), [common data types](crates/ocpi-types/src/common.rs),

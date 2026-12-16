@@ -89,6 +89,7 @@ pub struct Session {
 #[cfg(test)]
 mod tests {
     use super::Session;
+    use rust_decimal::dec;
 
     /// A North-American session: `total_cost` carries `before_taxes` plus an
     /// itemised `taxes` list, and the whole object round-trips unmangled.
@@ -123,7 +124,10 @@ mod tests {
             "last_updated": "2026-07-11T09:05:00Z"
         }"#;
         let session: Session = serde_json::from_str(json).unwrap();
-        assert_eq!(session.total_cost.as_ref().unwrap().before_taxes, 10.00);
+        assert_eq!(
+            session.total_cost.as_ref().unwrap().before_taxes,
+            dec!(10.00)
+        );
         assert_eq!(session.total_cost.as_ref().unwrap().taxes.len(), 2);
         assert_eq!(session.total_cost.as_ref().unwrap().taxes[1].name, "QST");
 

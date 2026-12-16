@@ -1,6 +1,7 @@
 //! OCPI 2.1.1 — Tariffs module types.
 
 use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::common::{CiString36, DisplayText, EnergyMix, Url};
@@ -17,6 +18,7 @@ use crate::common::{CiString36, DisplayText, EnergyMix, Url};
 /// (`specs/ocpi/2.1.1/OCPI_2.1.1.pdf`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum TariffDimensionType {
     /// Defined in kWh, `step_size` multiplier: 1 Wh.
     Energy,
@@ -46,7 +48,8 @@ pub struct PriceComponent {
     #[serde(rename = "type")]
     pub component_type: TariffDimensionType,
     /// Price per unit (excl. VAT) for this component.
-    pub price: f64,
+    #[serde(with = "crate::decimal")]
+    pub price: Decimal,
     /// Minimum amount to be billed. Unit depends on the `component_type`.
     pub step_size: u32,
 }
@@ -155,6 +158,7 @@ pub struct Tariff {
 mod tests {
     use super::*;
     use crate::v2_2_1::DayOfWeek;
+    use rust_decimal::dec;
 
     #[test]
     fn tariff_dimension_type_serde_roundtrip() {
@@ -174,7 +178,7 @@ mod tests {
     fn price_component_has_no_vat() {
         let pc = PriceComponent {
             component_type: TariffDimensionType::Energy,
-            price: 0.25,
+            price: dec!(0.25),
             step_size: 1,
         };
         let json = serde_json::to_string(&pc).unwrap();
@@ -244,7 +248,7 @@ mod tests {
             elements: vec![TariffElement {
                 price_components: vec![PriceComponent {
                     component_type: TariffDimensionType::Flat,
-                    price: 1.0,
+                    price: dec!(1.0),
                     step_size: 1,
                 }],
                 restrictions: None,

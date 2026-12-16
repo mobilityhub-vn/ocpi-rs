@@ -34,6 +34,7 @@
 //! (§10.4), `specs/ocpi/2.1.1/OCPI_2.1.1.pdf`.
 
 use chrono::{DateTime, Utc};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use super::locations::Location;
@@ -84,7 +85,8 @@ pub struct Cdr {
     pub charging_periods: Vec<ChargingPeriod>,
     /// Total cost (excluding VAT) of this transaction, in `currency`. A bare
     /// number in 2.1.1 — not a `Price` object.
-    pub total_cost: f64,
+    #[serde(with = "crate::decimal")]
+    pub total_cost: Decimal,
     /// Total energy charged, in kWh.
     pub total_energy: f64,
     /// Total duration of the session (charging and not charging), in hours.
@@ -104,6 +106,7 @@ pub struct Cdr {
 mod tests {
     use super::*;
     use crate::v2_1_1::{CdrDimension, CdrDimensionType};
+    use rust_decimal::dec;
 
     #[test]
     fn cdr_serde_spec_example() {
@@ -179,7 +182,7 @@ mod tests {
             cdr.charging_periods[0].dimensions[0].dimension_type,
             CdrDimensionType::Time
         );
-        assert_eq!(cdr.total_cost, 4.00);
+        assert_eq!(cdr.total_cost, dec!(4.00));
         assert_eq!(cdr.total_energy, 15.342);
         assert_eq!(cdr.total_time, 1.973);
         assert!(cdr.total_parking_time.is_none());
@@ -234,7 +237,7 @@ mod tests {
                     volume: 15.342,
                 }],
             }],
-            total_cost: 4.0,
+            total_cost: dec!(4.0),
             total_energy: 15.342,
             total_time: 1.973,
             total_parking_time: None,

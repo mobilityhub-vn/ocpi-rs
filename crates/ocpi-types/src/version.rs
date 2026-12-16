@@ -19,6 +19,7 @@ use crate::OcpiError;
 
 /// An OCPI protocol version, serialized as its canonical dotted string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum VersionNumber {
     /// OCPI 2.0.
     #[serde(rename = "2.0")]
@@ -46,7 +47,7 @@ pub enum VersionNumber {
     /// `status_code` — the top-of-range mirror of the recognition-only 2.0 slice
     /// (`V2_0`). See [`specs/ocpi/3.0/README.md`] — *"defer logic, not schema."*
     ///
-    /// [`specs/ocpi/3.0/README.md`]: https://github.com/evlinked/ocpi-rs/blob/main/specs/ocpi/3.0/README.md
+    /// [`specs/ocpi/3.0/README.md`]: https://github.com/mobilityhub-vn/ocpi-rs/blob/main/specs/ocpi/3.0/README.md
     #[serde(rename = "3.0")]
     V3_0,
 }
@@ -124,6 +125,7 @@ pub struct Version {
 /// Spec: `specs/ocpi/2.2.1/version_information_endpoint.asciidoc` — ModuleID
 /// enum, `===== Custom Modules`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ModuleID {
     /// Charge Detail Records module.
     Cdrs,
@@ -225,6 +227,7 @@ impl<'de> Deserialize<'de> for ModuleID {
 /// Spec: `specs/ocpi/2.2.1/version_information_endpoint.asciidoc` — InterfaceRole enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum InterfaceRole {
     /// Data owner; other parties pull data from this endpoint.
     Sender,

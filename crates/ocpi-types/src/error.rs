@@ -4,6 +4,7 @@ use crate::status::OcpiStatusCode;
 
 /// An error constructing or interpreting OCPI messages.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum OcpiError {
     /// A response carried a non-success [`OcpiStatusCode`].
     #[error("OCPI status code {} ({})", .0.code(), .0.message())]

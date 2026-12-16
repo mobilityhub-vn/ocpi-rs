@@ -25,7 +25,7 @@ use ocpi_types::{
         UnlockConnector,
     },
     version::{Version, VersionDetails, VersionNumber},
-    OcpiResponse,
+    OcpiResponse, OcpiStatusCode,
 };
 // The flat OCPI 2.1.1 credentials object (no `roles` array), aliased to keep it
 // distinct from the role-bearing 2.2.1 `Credentials` imported above.
@@ -106,21 +106,13 @@ use ocpi_types::v2_3_0::Credentials as Credentials230;
 use url::Url;
 
 fn token_type_str(t: TokenType) -> &'static str {
-    match t {
-        TokenType::AdHocUser => "AD_HOC_USER",
-        TokenType::AppUser => "APP_USER",
-        TokenType::Other => "OTHER",
-        TokenType::Rfid => "RFID",
-    }
+    t.as_str()
 }
 
 /// The OCPI **2.1.1** [`TokenType2111`] `?type=` query value. 2.1.1 defines only
 /// `OTHER` and `RFID` (the `AD_HOC_USER` / `APP_USER` variants are 2.2 additions).
 fn token_type_2_1_1_str(t: TokenType2111) -> &'static str {
-    match t {
-        TokenType2111::Other => "OTHER",
-        TokenType2111::Rfid => "RFID",
-    }
+    t.as_str()
 }
 
 /// Negotiate the highest OCPI version supported by both parties.
@@ -201,6 +193,132 @@ fn charging_profile_url(base: &str, session_id: &str) -> Result<Url, url::ParseE
     Url::parse(&join_segments(base, &[session_id]))
 }
 
+// ── HTTP client and response handling ──────────────────────────────────────
+
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Page size reported when a response carries no readable `X-Limit`.
+const DEFAULT_PAGE_LIMIT: u32 = 50;
+
+/// `reqwest` has no timeout unless asked: a partner that stops answering would
+/// otherwise hold the caller for ever.
+fn default_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        .build()
+        // Fails only when the TLS backend cannot start, where
+        // `reqwest::Client::new` panics as well.
+        .expect("HTTP client with default timeouts")
+}
+
+/// The part of every OCPI response that says whether the request worked.
+#[derive(ocpi_types::serde::Deserialize)]
+#[serde(crate = "ocpi_types::serde")]
+struct StatusHead {
+    status_code: OcpiStatusCode,
+    #[serde(default)]
+    status_message: Option<String>,
+}
+
+impl StatusHead {
+    /// Every `1xxx` code is a success (`status_codes.asciidoc`).
+    fn into_result(self) -> Result<(), ClientError> {
+        if (1000..2000).contains(&self.status_code.code()) {
+            Ok(())
+        } else {
+            Err(ClientError::Status {
+                code: self.status_code,
+                message: self.status_message,
+            })
+        }
+    }
+}
+
+/// Read the envelope of a response whose HTTP status was a success. OCPI
+/// reports a rejected request inside the envelope, usually with HTTP 200, so
+/// its status is checked before `data` is decoded.
+async fn read_envelope<T: ocpi_types::serde::de::DeserializeOwned>(
+    response: reqwest::Response,
+) -> Result<OcpiResponse<T>, ClientError> {
+    let body = response.bytes().await?;
+    ocpi_types::serde_json::from_slice::<StatusHead>(&body)?.into_result()?;
+    Ok(ocpi_types::serde_json::from_slice(&body)?)
+}
+
+/// For a request that returns no data. An empty body is accepted; any other
+/// body must be an envelope with a success status.
+async fn acknowledged(response: reqwest::Response) -> Result<(), ClientError> {
+    let body = response.bytes().await?;
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(());
+    }
+    ocpi_types::serde_json::from_slice::<StatusHead>(&body)?.into_result()
+}
+
+/// The pagination headers of a response. Each is read on its own, so a missing
+/// count does not lose the `rel="next"` link. A relative link is resolved
+/// against the URL of the page it came with (RFC 8288).
+fn page_meta(response: &reqwest::Response, requested_limit: u32) -> PaginationMeta {
+    let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok());
+    let next_url = header("link")
+        .and_then(ocpi_types::transport::parse_next_link)
+        .map(|next| match response.url().join(&next) {
+            Ok(absolute) => absolute.into(),
+            Err(_) => next,
+        });
+    PaginationMeta {
+        next_url,
+        total_count: header("x-total-count")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0),
+        limit: header("x-limit")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(requested_limit),
+    }
+}
+
+/// A `/versions` list without the entries whose version number this crate does
+/// not know. `VersionNumber` is an `OpenEnum` in the specification: one such
+/// entry must not hide the versions both sides do share.
+async fn read_version_list(
+    response: reqwest::Response,
+) -> Result<Option<Vec<Version>>, ClientError> {
+    let envelope: OcpiResponse<Vec<ocpi_types::serde_json::Value>> =
+        read_envelope(response).await?;
+    let Some(entries) = envelope.data else {
+        return Ok(None);
+    };
+    let mut known = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let number = entry.get("version").and_then(|v| v.as_str());
+        // An entry that is malformed in any other way is still an error.
+        if number.is_some_and(|n| n.parse::<VersionNumber>().is_err()) {
+            continue;
+        }
+        known.push(ocpi_types::serde_json::from_value(entry)?);
+    }
+    Ok(Some(known))
+}
+
+/// The `Location` of a CDR the remote accepted.
+async fn stored_at(response: reqwest::Response) -> Result<String, ClientError> {
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    // A rejection arrives in the envelope. A success status with a `Location`
+    // and some other body means the CDR was stored: reporting an error would
+    // make the caller send it a second time.
+    match (acknowledged(response).await, location) {
+        (Ok(()) | Err(ClientError::Decode(_)), Some(location)) => Ok(location),
+        (Ok(()), None) => Err(ClientError::EmptyData),
+        (Err(error), _) => Err(error),
+    }
+}
+
 /// A configured OCPI client pointed at one remote party's API base URL.
 ///
 /// The `base_url` should be the versioned module base (it is joined with
@@ -210,7 +328,7 @@ fn charging_profile_url(base: &str, session_id: &str) -> Result<Url, url::ParseE
 /// By default the token is Base64-encoded per OCPI 2.2.1 §4.1.1.
 /// Set `compat_raw_token = true` (via [`Self::with_compat_raw_token`]) to send
 /// the raw token instead, for interoperability with OCPI 2.1.1/2.2 peers.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OcpiClient {
     base_url: Url,
     token: String,
@@ -226,6 +344,18 @@ pub struct OcpiClient {
     /// **Never** sent on configuration modules (Versions, Credentials,
     /// HubClientInfo). Per `transport_and_format.asciidoc` §Request Headers.
     routing: OcpiRoutingHeaders,
+}
+
+/// Never prints the token, so it does not reach a log.
+impl std::fmt::Debug for OcpiClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OcpiClient")
+            .field("base_url", &self.base_url)
+            .field("token", &"***")
+            .field("compat_raw_token", &self.compat_raw_token)
+            .field("routing", &self.routing)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Attach OCPI functional-module routing headers to a request builder.
@@ -273,10 +403,20 @@ impl OcpiClient {
         Self {
             base_url,
             token: token.into(),
-            http: reqwest::Client::new(),
+            http: default_http_client(),
             compat_raw_token: false,
             routing: OcpiRoutingHeaders::default(),
         }
+    }
+
+    /// Send requests with `http` instead of the default client.
+    ///
+    /// The default has a 10 s connect timeout and a 30 s total timeout. Use
+    /// this for other limits, a proxy, client certificates or an egress policy.
+    #[must_use]
+    pub fn with_http_client(mut self, http: reqwest::Client) -> Self {
+        self.http = http;
+        self
     }
 
     /// Override the token encoding mode.
@@ -369,8 +509,9 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<Vec<Version>> = response.json().await?;
-        envelope.data.ok_or(ClientError::EmptyData)
+        read_version_list(response)
+            .await?
+            .ok_or(ClientError::EmptyData)
     }
 
     /// Fetch the endpoint details for a specific OCPI version (`GET <url>`).
@@ -391,7 +532,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<VersionDetails> = response.json().await?;
+        let envelope: OcpiResponse<VersionDetails> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -413,7 +554,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<Credentials> = response.json().await?;
+        let envelope: OcpiResponse<Credentials> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -440,7 +581,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<Credentials> = response.json().await?;
+        let envelope: OcpiResponse<Credentials> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -466,7 +607,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<Credentials> = response.json().await?;
+        let envelope: OcpiResponse<Credentials> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -507,13 +648,14 @@ impl OcpiClient {
     /// HTTP response is 405 (not yet registered).
     pub async fn delete_credentials(&self, url: &str) -> Result<(), ClientError> {
         let parsed = url::Url::parse(url)?;
-        self.http
+        let response = self
+            .http
             .delete(parsed)
             .header("Authorization", self.auth_header_value())
             .send()
             .await?
             .error_for_status()?;
-        Ok(())
+        acknowledged(response).await
     }
 
     // ── Credentials (OCPI 2.1.1, flat object) ──────────────────────────────────
@@ -545,7 +687,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<Credentials2111> = response.json().await?;
+        let envelope: OcpiResponse<Credentials2111> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -574,7 +716,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<Credentials2111> = response.json().await?;
+        let envelope: OcpiResponse<Credentials2111> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -602,7 +744,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<Credentials2111> = response.json().await?;
+        let envelope: OcpiResponse<Credentials2111> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -637,7 +779,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<Credentials230> = response.json().await?;
+        let envelope: OcpiResponse<Credentials230> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -667,7 +809,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<Credentials230> = response.json().await?;
+        let envelope: OcpiResponse<Credentials230> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -694,7 +836,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<Credentials230> = response.json().await?;
+        let envelope: OcpiResponse<Credentials230> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -737,35 +879,9 @@ impl OcpiClient {
         }
         let response = req.send().await?.error_for_status()?;
 
-        let link = response
-            .headers()
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| {
-                // Parse: `<url>; rel="next"`
-                let url_part = s.trim().strip_prefix('<')?.split('>').next()?;
-                Some(url_part.to_string())
-            });
-        let total_count: u64 = response
-            .headers()
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
-        let page_limit: u32 = response
-            .headers()
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(params.limit.unwrap_or(50));
+        let meta = page_meta(&response, params.limit.unwrap_or(DEFAULT_PAGE_LIMIT));
 
-        let meta = PaginationMeta {
-            next_url: link,
-            total_count,
-            limit: page_limit,
-        };
-
-        let envelope: OcpiResponse<Vec<Session>> = response.json().await?;
+        let envelope: OcpiResponse<Vec<Session>> = read_envelope(response).await?;
         let sessions = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((sessions, meta))
     }
@@ -805,7 +921,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Session> = response.json().await?;
+        let envelope: OcpiResponse<Session> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -832,7 +948,8 @@ impl OcpiClient {
             party_id,
             session_id,
         );
-        self.http
+        let response = self
+            .http
             .put(url::Url::parse(&endpoint)?)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
@@ -840,7 +957,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        Ok(())
+        acknowledged(response).await
     }
 
     /// Apply a partial update (JSON merge-patch, RFC 7396) to a session
@@ -880,8 +997,7 @@ impl OcpiClient {
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Err(ClientError::NotFound);
         }
-        response.error_for_status()?;
-        Ok(())
+        acknowledged(response.error_for_status()?).await
     }
 
     /// Send the driver's charging preferences to the CPO for the given
@@ -916,7 +1032,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<ChargingPreferencesResponse> = response.json().await?;
+        let envelope: OcpiResponse<ChargingPreferencesResponse> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -967,30 +1083,8 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let hdrs = response.headers();
-        let link = hdrs
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let total_count = hdrs
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let limit_hdr = hdrs
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let meta = PaginationMeta::from_headers(
-            link.as_deref(),
-            total_count.as_deref(),
-            limit_hdr.as_deref(),
-        )
-        .unwrap_or(PaginationMeta {
-            next_url: None,
-            total_count: 0,
-            limit: 50,
-        });
-        let envelope: OcpiResponse<Vec<Cdr>> = response.json().await?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<Cdr>> = read_envelope(response).await?;
         let cdrs = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((cdrs, meta))
     }
@@ -1014,7 +1108,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Cdr> = response.json().await?;
+        let envelope: OcpiResponse<Cdr> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -1037,13 +1131,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let location = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned())
-            .ok_or(ClientError::EmptyData)?;
-        Ok(location)
+        stored_at(response).await
     }
 
     // ── Locations ─────────────────────────────────────────────────────────────
@@ -1097,30 +1185,8 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let hdrs = response.headers();
-        let link = hdrs
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let total_count = hdrs
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let limit_hdr = hdrs
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let meta = PaginationMeta::from_headers(
-            link.as_deref(),
-            total_count.as_deref(),
-            limit_hdr.as_deref(),
-        )
-        .unwrap_or(PaginationMeta {
-            next_url: None,
-            total_count: 0,
-            limit: 50,
-        });
-        let envelope: OcpiResponse<Vec<Location>> = response.json().await?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<Location>> = read_envelope(response).await?;
         let locations = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((locations, meta))
     }
@@ -1150,7 +1216,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Location> = response.json().await?;
+        let envelope: OcpiResponse<Location> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -1180,7 +1246,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Evse> = response.json().await?;
+        let envelope: OcpiResponse<Evse> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -1211,7 +1277,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Connector> = response.json().await?;
+        let envelope: OcpiResponse<Connector> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -1270,30 +1336,8 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let hdrs = response.headers();
-        let link = hdrs
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let total_count = hdrs
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let limit_hdr = hdrs
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let meta = PaginationMeta::from_headers(
-            link.as_deref(),
-            total_count.as_deref(),
-            limit_hdr.as_deref(),
-        )
-        .unwrap_or(PaginationMeta {
-            next_url: None,
-            total_count: 0,
-            limit: 50,
-        });
-        let envelope: OcpiResponse<Vec<Location2111>> = response.json().await?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<Location2111>> = read_envelope(response).await?;
         let locations = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((locations, meta))
     }
@@ -1322,7 +1366,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Location2111> = response.json().await?;
+        let envelope: OcpiResponse<Location2111> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -1351,7 +1395,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Evse2111> = response.json().await?;
+        let envelope: OcpiResponse<Evse2111> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -1381,7 +1425,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Connector2111> = response.json().await?;
+        let envelope: OcpiResponse<Connector2111> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -1444,30 +1488,8 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let hdrs = response.headers();
-        let link = hdrs
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let total_count = hdrs
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let limit_hdr = hdrs
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let meta = PaginationMeta::from_headers(
-            link.as_deref(),
-            total_count.as_deref(),
-            limit_hdr.as_deref(),
-        )
-        .unwrap_or(PaginationMeta {
-            next_url: None,
-            total_count: 0,
-            limit: 50,
-        });
-        let envelope: OcpiResponse<Vec<Location22>> = response.json().await?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<Location22>> = read_envelope(response).await?;
         let locations = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((locations, meta))
     }
@@ -1495,7 +1517,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Location22> = response.json().await?;
+        let envelope: OcpiResponse<Location22> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -1523,7 +1545,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Evse22> = response.json().await?;
+        let envelope: OcpiResponse<Evse22> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -1552,7 +1574,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Connector22> = response.json().await?;
+        let envelope: OcpiResponse<Connector22> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -1614,30 +1636,8 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let hdrs = response.headers();
-        let link = hdrs
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let total_count = hdrs
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let limit_hdr = hdrs
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let meta = PaginationMeta::from_headers(
-            link.as_deref(),
-            total_count.as_deref(),
-            limit_hdr.as_deref(),
-        )
-        .unwrap_or(PaginationMeta {
-            next_url: None,
-            total_count: 0,
-            limit: 50,
-        });
-        let envelope: OcpiResponse<Vec<Location230>> = response.json().await?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<Location230>> = read_envelope(response).await?;
         let locations = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((locations, meta))
     }
@@ -1665,7 +1665,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Location230> = response.json().await?;
+        let envelope: OcpiResponse<Location230> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -1693,7 +1693,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Evse230> = response.json().await?;
+        let envelope: OcpiResponse<Evse230> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -1722,7 +1722,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Connector230> = response.json().await?;
+        let envelope: OcpiResponse<Connector230> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -1780,30 +1780,8 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let hdrs = response.headers();
-        let link = hdrs
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let total_count = hdrs
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let limit_hdr = hdrs
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let meta = PaginationMeta::from_headers(
-            link.as_deref(),
-            total_count.as_deref(),
-            limit_hdr.as_deref(),
-        )
-        .unwrap_or(PaginationMeta {
-            next_url: None,
-            total_count: 0,
-            limit: 50,
-        });
-        let envelope: OcpiResponse<Vec<Session2111>> = response.json().await?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<Session2111>> = read_envelope(response).await?;
         let sessions = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((sessions, meta))
     }
@@ -1839,7 +1817,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Session2111> = response.json().await?;
+        let envelope: OcpiResponse<Session2111> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -1858,7 +1836,8 @@ impl OcpiClient {
         session: &Session2111,
     ) -> Result<(), ClientError> {
         let endpoint = join_segments(url, &[country_code, party_id, session_id]);
-        self.http
+        let response = self
+            .http
             .put(url::Url::parse(&endpoint)?)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
@@ -1866,7 +1845,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        Ok(())
+        acknowledged(response).await
     }
 
     /// Apply a partial update (JSON merge-patch, RFC 7396) to an **OCPI 2.1.1**
@@ -1901,8 +1880,7 @@ impl OcpiClient {
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Err(ClientError::NotFound);
         }
-        response.error_for_status()?;
-        Ok(())
+        acknowledged(response.error_for_status()?).await
     }
 
     // ── CDRs (2.1.1) ────────────────────────────────────────────────────────────
@@ -1960,30 +1938,8 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let hdrs = response.headers();
-        let link = hdrs
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let total_count = hdrs
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let limit_hdr = hdrs
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let meta = PaginationMeta::from_headers(
-            link.as_deref(),
-            total_count.as_deref(),
-            limit_hdr.as_deref(),
-        )
-        .unwrap_or(PaginationMeta {
-            next_url: None,
-            total_count: 0,
-            limit: 50,
-        });
-        let envelope: OcpiResponse<Vec<Cdr2111>> = response.json().await?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<Cdr2111>> = read_envelope(response).await?;
         let cdrs = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((cdrs, meta))
     }
@@ -2012,7 +1968,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Cdr2111> = response.json().await?;
+        let envelope: OcpiResponse<Cdr2111> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -2038,13 +1994,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let location = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned())
-            .ok_or(ClientError::EmptyData)?;
-        Ok(location)
+        stored_at(response).await
     }
 
     // ── CDRs (2.2) ────────────────────────────────────────────────────────────
@@ -2102,30 +2052,8 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let hdrs = response.headers();
-        let link = hdrs
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let total_count = hdrs
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let limit_hdr = hdrs
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let meta = PaginationMeta::from_headers(
-            link.as_deref(),
-            total_count.as_deref(),
-            limit_hdr.as_deref(),
-        )
-        .unwrap_or(PaginationMeta {
-            next_url: None,
-            total_count: 0,
-            limit: 50,
-        });
-        let envelope: OcpiResponse<Vec<Cdr22>> = response.json().await?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<Cdr22>> = read_envelope(response).await?;
         let cdrs = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((cdrs, meta))
     }
@@ -2153,7 +2081,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Cdr22> = response.json().await?;
+        let envelope: OcpiResponse<Cdr22> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -2178,13 +2106,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let location = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned())
-            .ok_or(ClientError::EmptyData)?;
-        Ok(location)
+        stored_at(response).await
     }
 
     // ── Tariffs ───────────────────────────────────────────────────────────────
@@ -2234,30 +2156,8 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let hdrs = response.headers();
-        let link = hdrs
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let total_count = hdrs
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let limit_hdr = hdrs
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let meta = PaginationMeta::from_headers(
-            link.as_deref(),
-            total_count.as_deref(),
-            limit_hdr.as_deref(),
-        )
-        .unwrap_or(PaginationMeta {
-            next_url: None,
-            total_count: 0,
-            limit: 50,
-        });
-        let envelope: OcpiResponse<Vec<Tariff>> = response.json().await?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<Tariff>> = read_envelope(response).await?;
         let tariffs = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((tariffs, meta))
     }
@@ -2294,7 +2194,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Tariff> = response.json().await?;
+        let envelope: OcpiResponse<Tariff> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -2319,7 +2219,8 @@ impl OcpiClient {
             party_id,
             tariff_id,
         );
-        self.http
+        let response = self
+            .http
             .put(url::Url::parse(&endpoint)?)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
@@ -2327,7 +2228,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        Ok(())
+        acknowledged(response).await
     }
 
     /// Delete a tariff from an eMSP receiver
@@ -2361,8 +2262,7 @@ impl OcpiClient {
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Err(ClientError::NotFound);
         }
-        response.error_for_status()?;
-        Ok(())
+        acknowledged(response.error_for_status()?).await
     }
 
     // ── Tariffs (OCPI 2.1.1) ────────────────────────────────────────────────
@@ -2414,30 +2314,8 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let hdrs = response.headers();
-        let link = hdrs
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let total_count = hdrs
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let limit_hdr = hdrs
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let meta = PaginationMeta::from_headers(
-            link.as_deref(),
-            total_count.as_deref(),
-            limit_hdr.as_deref(),
-        )
-        .unwrap_or(PaginationMeta {
-            next_url: None,
-            total_count: 0,
-            limit: 50,
-        });
-        let envelope: OcpiResponse<Vec<Tariff2111>> = response.json().await?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<Tariff2111>> = read_envelope(response).await?;
         let tariffs = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((tariffs, meta))
     }
@@ -2478,7 +2356,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Tariff2111> = response.json().await?;
+        let envelope: OcpiResponse<Tariff2111> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -2503,7 +2381,8 @@ impl OcpiClient {
             party_id,
             tariff_id,
         );
-        self.http
+        let response = self
+            .http
             .put(url::Url::parse(&endpoint)?)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
@@ -2511,7 +2390,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        Ok(())
+        acknowledged(response).await
     }
 
     /// Delete an **OCPI 2.1.1** tariff on an eMSP receiver
@@ -2545,8 +2424,7 @@ impl OcpiClient {
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Err(ClientError::NotFound);
         }
-        response.error_for_status()?;
-        Ok(())
+        acknowledged(response.error_for_status()?).await
     }
 
     // ── Tokens (2.1.1) ──────────────────────────────────────────────────────────
@@ -2603,30 +2481,8 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let hdrs = response.headers();
-        let link = hdrs
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let total_count = hdrs
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let limit_hdr = hdrs
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let meta = PaginationMeta::from_headers(
-            link.as_deref(),
-            total_count.as_deref(),
-            limit_hdr.as_deref(),
-        )
-        .unwrap_or(PaginationMeta {
-            next_url: None,
-            total_count: 0,
-            limit: 50,
-        });
-        let envelope: OcpiResponse<Vec<Token2111>> = response.json().await?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<Token2111>> = read_envelope(response).await?;
         let tokens = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((tokens, meta))
     }
@@ -2656,7 +2512,8 @@ impl OcpiClient {
         parsed
             .query_pairs_mut()
             .append_pair("type", token_type_2_1_1_str(token_type));
-        self.http
+        let response = self
+            .http
             .put(parsed)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
@@ -2664,7 +2521,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        Ok(())
+        acknowledged(response).await
     }
 
     /// Apply a partial update (JSON merge-patch, RFC 7396) to an **OCPI 2.1.1**
@@ -2704,8 +2561,7 @@ impl OcpiClient {
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Err(ClientError::NotFound);
         }
-        response.error_for_status()?;
-        Ok(())
+        acknowledged(response.error_for_status()?).await
     }
 
     /// Request real-time authorization for an **OCPI 2.1.1** Token from an eMSP
@@ -2749,7 +2605,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<AuthorizationInfo2111> = response.json().await?;
+        let envelope: OcpiResponse<AuthorizationInfo2111> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -2800,30 +2656,8 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let hdrs = response.headers();
-        let link = hdrs
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let total_count = hdrs
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let limit_hdr = hdrs
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let meta = PaginationMeta::from_headers(
-            link.as_deref(),
-            total_count.as_deref(),
-            limit_hdr.as_deref(),
-        )
-        .unwrap_or(PaginationMeta {
-            next_url: None,
-            total_count: 0,
-            limit: 50,
-        });
-        let envelope: OcpiResponse<Vec<Token>> = response.json().await?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<Token>> = read_envelope(response).await?;
         let tokens = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((tokens, meta))
     }
@@ -2858,7 +2692,8 @@ impl OcpiClient {
         parsed
             .query_pairs_mut()
             .append_pair("type", token_type_str(token_type));
-        self.http
+        let response = self
+            .http
             .put(parsed)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
@@ -2866,7 +2701,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        Ok(())
+        acknowledged(response).await
     }
 
     /// Apply a partial update (JSON merge-patch, RFC 7396) to a token on a
@@ -2907,8 +2742,7 @@ impl OcpiClient {
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Err(ClientError::NotFound);
         }
-        response.error_for_status()?;
-        Ok(())
+        acknowledged(response.error_for_status()?).await
     }
 
     /// Request real-time authorization for a token from an eMSP
@@ -2950,7 +2784,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<AuthorizationInfo> = response.json().await?;
+        let envelope: OcpiResponse<AuthorizationInfo> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -2977,7 +2811,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<CommandResponse> = response.json().await?;
+        let envelope: OcpiResponse<CommandResponse> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -3069,7 +2903,8 @@ impl OcpiClient {
         result: CommandResult,
     ) -> Result<(), ClientError> {
         let parsed = url::Url::parse(response_url)?;
-        self.http
+        let response = self
+            .http
             .post(parsed)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
@@ -3077,7 +2912,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        Ok(())
+        acknowledged(response).await
     }
 
     // ── Commands (OCPI 2.1.1) ──────────────────────────────────────────────────
@@ -3110,7 +2945,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<CommandResponse2111> = response.json().await?;
+        let envelope: OcpiResponse<CommandResponse2111> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -3196,7 +3031,8 @@ impl OcpiClient {
         result: CommandResponse2111,
     ) -> Result<(), ClientError> {
         let parsed = url::Url::parse(response_url)?;
-        self.http
+        let response = self
+            .http
             .post(parsed)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
@@ -3204,7 +3040,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        Ok(())
+        acknowledged(response).await
     }
 
     // ── Commands (OCPI 2.2) ─────────────────────────────────────────────────────
@@ -3275,7 +3111,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<ChargingProfileResponse> = response.json().await?;
+        let envelope: OcpiResponse<ChargingProfileResponse> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -3305,7 +3141,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<ChargingProfileResponse> = response.json().await?;
+        let envelope: OcpiResponse<ChargingProfileResponse> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -3337,7 +3173,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<ChargingProfileResponse> = response.json().await?;
+        let envelope: OcpiResponse<ChargingProfileResponse> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -3368,7 +3204,8 @@ impl OcpiClient {
         profile: ActiveChargingProfile,
     ) -> Result<(), ClientError> {
         let parsed = charging_profile_url(url, session_id)?;
-        self.http
+        let response = self
+            .http
             .put(parsed)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
@@ -3376,7 +3213,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        Ok(())
+        acknowledged(response).await
     }
 
     /// POST an [`ActiveChargingProfileResult`] to the Sender's `response_url`
@@ -3430,7 +3267,8 @@ impl OcpiClient {
         result: &B,
     ) -> Result<(), ClientError> {
         let parsed = url::Url::parse(response_url)?;
-        self.http
+        let response = self
+            .http
             .post(parsed)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
@@ -3438,7 +3276,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        Ok(())
+        acknowledged(response).await
     }
 
     // ── HubClientInfo (2.2.1 §mod_hub_client_info) ─────────────────────────
@@ -3477,14 +3315,15 @@ impl OcpiClient {
             country_code,
             party_id
         );
-        self.http
+        let response = self
+            .http
             .put(url::Url::parse(&endpoint)?)
             .header("Authorization", self.auth_header_value())
             .json(info)
             .send()
             .await?
             .error_for_status()?;
-        Ok(())
+        acknowledged(response).await
     }
 
     /// Retrieve a single `ClientInfo` entry from the Hub's **Sender** interface
@@ -3522,7 +3361,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<ClientInfo> = response.json().await?;
+        let envelope: OcpiResponse<ClientInfo> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -3561,30 +3400,8 @@ impl OcpiClient {
             req = req.query(&[("limit", lim.to_string())]);
         }
         let response = req.send().await?.error_for_status()?;
-        let hdrs = response.headers();
-        let link = hdrs
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let total_count = hdrs
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let limit_hdr = hdrs
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let meta = PaginationMeta::from_headers(
-            link.as_deref(),
-            total_count.as_deref(),
-            limit_hdr.as_deref(),
-        )
-        .unwrap_or(PaginationMeta {
-            next_url: None,
-            total_count: 0,
-            limit: 50,
-        });
-        let envelope: OcpiResponse<Vec<ClientInfo>> = response.json().await?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<ClientInfo>> = read_envelope(response).await?;
         let infos = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((infos, meta))
     }
@@ -3645,30 +3462,8 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let hdrs = response.headers();
-        let link = hdrs
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let total_count = hdrs
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let limit_hdr = hdrs
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let meta = PaginationMeta::from_headers(
-            link.as_deref(),
-            total_count.as_deref(),
-            limit_hdr.as_deref(),
-        )
-        .unwrap_or(PaginationMeta {
-            next_url: None,
-            total_count: 0,
-            limit: 50,
-        });
-        let envelope: OcpiResponse<Vec<Terminal>> = response.json().await?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<Terminal>> = read_envelope(response).await?;
         let terminals = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((terminals, meta))
     }
@@ -3700,7 +3495,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Terminal> = response.json().await?;
+        let envelope: OcpiResponse<Terminal> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -3742,7 +3537,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let envelope: OcpiResponse<Terminal> = response.json().await?;
+        let envelope: OcpiResponse<Terminal> = read_envelope(response).await?;
         Ok(envelope.data)
     }
 
@@ -3775,8 +3570,7 @@ impl OcpiClient {
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Err(ClientError::NotFound);
         }
-        response.error_for_status()?;
-        Ok(())
+        acknowledged(response.error_for_status()?).await
     }
 
     /// Update the location data of a **OCPI 2.3.0** payment [`Terminal`] on a
@@ -3811,8 +3605,7 @@ impl OcpiClient {
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Err(ClientError::NotFound);
         }
-        response.error_for_status()?;
-        Ok(())
+        acknowledged(response.error_for_status()?).await
     }
 
     /// Assign `location_ids` and/or `evse_uids` to a **OCPI 2.3.0** payment
@@ -3849,8 +3642,7 @@ impl OcpiClient {
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Err(ClientError::NotFound);
         }
-        response.error_for_status()?;
-        Ok(())
+        acknowledged(response.error_for_status()?).await
     }
 
     /// Fetch a paginated list of **OCPI 2.3.0** [`FinancialAdviceConfirmation`]s
@@ -3902,30 +3694,9 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let hdrs = response.headers();
-        let link = hdrs
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let total_count = hdrs
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let limit_hdr = hdrs
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let meta = PaginationMeta::from_headers(
-            link.as_deref(),
-            total_count.as_deref(),
-            limit_hdr.as_deref(),
-        )
-        .unwrap_or(PaginationMeta {
-            next_url: None,
-            total_count: 0,
-            limit: 50,
-        });
-        let envelope: OcpiResponse<Vec<FinancialAdviceConfirmation>> = response.json().await?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<FinancialAdviceConfirmation>> =
+            read_envelope(response).await?;
         let confirmations = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((confirmations, meta))
     }
@@ -3957,7 +3728,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<FinancialAdviceConfirmation> = response.json().await?;
+        let envelope: OcpiResponse<FinancialAdviceConfirmation> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -4018,30 +3789,8 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let hdrs = response.headers();
-        let link = hdrs
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let total_count = hdrs
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let limit_hdr = hdrs
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let meta = PaginationMeta::from_headers(
-            link.as_deref(),
-            total_count.as_deref(),
-            limit_hdr.as_deref(),
-        )
-        .unwrap_or(PaginationMeta {
-            next_url: None,
-            total_count: 0,
-            limit: 50,
-        });
-        let envelope: OcpiResponse<Vec<Session230>> = response.json().await?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<Session230>> = read_envelope(response).await?;
         let sessions = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((sessions, meta))
     }
@@ -4078,7 +3827,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Session230> = response.json().await?;
+        let envelope: OcpiResponse<Session230> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -4097,7 +3846,8 @@ impl OcpiClient {
         session: &Session230,
     ) -> Result<(), ClientError> {
         let endpoint = join_segments(url, &[country_code, party_id, session_id]);
-        self.http
+        let response = self
+            .http
             .put(url::Url::parse(&endpoint)?)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
@@ -4105,7 +3855,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        Ok(())
+        acknowledged(response).await
     }
 
     /// Apply a partial update (JSON merge-patch, RFC 7396) to an **OCPI 2.3.0**
@@ -4140,8 +3890,7 @@ impl OcpiClient {
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Err(ClientError::NotFound);
         }
-        response.error_for_status()?;
-        Ok(())
+        acknowledged(response.error_for_status()?).await
     }
 
     // ── CDRs (2.3.0) ──────────────────────────────────────────────────────────
@@ -4200,30 +3949,8 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let hdrs = response.headers();
-        let link = hdrs
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let total_count = hdrs
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let limit_hdr = hdrs
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let meta = PaginationMeta::from_headers(
-            link.as_deref(),
-            total_count.as_deref(),
-            limit_hdr.as_deref(),
-        )
-        .unwrap_or(PaginationMeta {
-            next_url: None,
-            total_count: 0,
-            limit: 50,
-        });
-        let envelope: OcpiResponse<Vec<Cdr230>> = response.json().await?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<Cdr230>> = read_envelope(response).await?;
         let cdrs = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((cdrs, meta))
     }
@@ -4253,7 +3980,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Cdr230> = response.json().await?;
+        let envelope: OcpiResponse<Cdr230> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -4280,13 +4007,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let location = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned())
-            .ok_or(ClientError::EmptyData)?;
-        Ok(location)
+        stored_at(response).await
     }
     // ── Tariffs (OCPI 2.3.0) ────────────────────────────────────────────────
 
@@ -4340,30 +4061,8 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        let hdrs = response.headers();
-        let link = hdrs
-            .get("link")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let total_count = hdrs
-            .get("x-total-count")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let limit_hdr = hdrs
-            .get("x-limit")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_owned());
-        let meta = PaginationMeta::from_headers(
-            link.as_deref(),
-            total_count.as_deref(),
-            limit_hdr.as_deref(),
-        )
-        .unwrap_or(PaginationMeta {
-            next_url: None,
-            total_count: 0,
-            limit: 50,
-        });
-        let envelope: OcpiResponse<Vec<Tariff230>> = response.json().await?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<Tariff230>> = read_envelope(response).await?;
         let tariffs = envelope.data.ok_or(ClientError::EmptyData)?;
         Ok((tariffs, meta))
     }
@@ -4403,7 +4102,7 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         let response = response.error_for_status()?;
-        let envelope: OcpiResponse<Tariff230> = response.json().await?;
+        let envelope: OcpiResponse<Tariff230> = read_envelope(response).await?;
         envelope.data.ok_or(ClientError::EmptyData)
     }
 
@@ -4428,7 +4127,8 @@ impl OcpiClient {
             party_id,
             tariff_id,
         );
-        self.http
+        let response = self
+            .http
             .put(url::Url::parse(&endpoint)?)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
@@ -4436,7 +4136,7 @@ impl OcpiClient {
             .send()
             .await?
             .error_for_status()?;
-        Ok(())
+        acknowledged(response).await
     }
 
     /// Delete an **OCPI 2.3.0** tariff on an eMSP receiver
@@ -4470,8 +4170,7 @@ impl OcpiClient {
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Err(ClientError::NotFound);
         }
-        response.error_for_status()?;
-        Ok(())
+        acknowledged(response.error_for_status()?).await
     }
 }
 
@@ -4532,7 +4231,7 @@ impl OcpiVersionFetcher {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            http: reqwest::Client::new(),
+            http: default_http_client(),
             compat_raw_token: false,
         }
     }
@@ -4574,11 +4273,10 @@ impl VersionFetcher for OcpiVersionFetcher {
                 .map_err(|e| FetchError::Transport(e.to_string()))?
                 .error_for_status()
                 .map_err(|e| FetchError::Transport(e.to_string()))?;
-            let envelope: OcpiResponse<Vec<Version>> = response
-                .json()
+            let versions = read_version_list(response)
                 .await
                 .map_err(|e| FetchError::Invalid(e.to_string()))?;
-            envelope.data.ok_or_else(|| {
+            versions.ok_or_else(|| {
                 FetchError::Invalid("response envelope contained no data".to_string())
             })
         })
@@ -4603,8 +4301,7 @@ impl VersionFetcher for OcpiVersionFetcher {
                 .map_err(|e| FetchError::Transport(e.to_string()))?
                 .error_for_status()
                 .map_err(|e| FetchError::Transport(e.to_string()))?;
-            let envelope: OcpiResponse<VersionDetails> = response
-                .json()
+            let envelope: OcpiResponse<VersionDetails> = read_envelope(response)
                 .await
                 .map_err(|e| FetchError::Invalid(e.to_string()))?;
             envelope.data.ok_or_else(|| {
@@ -4639,11 +4336,10 @@ impl LegacyVersionFetcher for OcpiVersionFetcher {
                 .map_err(|e| FetchError::Transport(e.to_string()))?
                 .error_for_status()
                 .map_err(|e| FetchError::Transport(e.to_string()))?;
-            let envelope: OcpiResponse<Vec<Version>> = response
-                .json()
+            let versions = read_version_list(response)
                 .await
                 .map_err(|e| FetchError::Invalid(e.to_string()))?;
-            envelope.data.ok_or_else(|| {
+            versions.ok_or_else(|| {
                 FetchError::Invalid("response envelope contained no data".to_string())
             })
         })
@@ -4668,8 +4364,7 @@ impl LegacyVersionFetcher for OcpiVersionFetcher {
                 .map_err(|e| FetchError::Transport(e.to_string()))?
                 .error_for_status()
                 .map_err(|e| FetchError::Transport(e.to_string()))?;
-            let envelope: OcpiResponse<LegacyVersionDetails> = response
-                .json()
+            let envelope: OcpiResponse<LegacyVersionDetails> = read_envelope(response)
                 .await
                 .map_err(|e| FetchError::Invalid(e.to_string()))?;
             envelope.data.ok_or_else(|| {

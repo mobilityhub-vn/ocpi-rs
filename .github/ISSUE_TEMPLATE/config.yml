@@ -1,7 +1,7 @@
 blank_issues_enabled: true
 contact_links:
   - name: Security vulnerability
-    url: https://github.com/EVLinked/ocpi-rs/security/advisories/new
+    url: https://github.com/mobilityhub-vn/ocpi-rs/security/advisories/new
     about: Please report security issues privately, not as public issues.
   - name: OCPI specification
     url: https://github.com/ocpi/ocpi

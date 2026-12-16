@@ -67,6 +67,7 @@ use crate::v2_2_1::{
 /// Spec: `specs/ocpi/2.2/mod_locations.asciidoc` — ConnectorType enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[non_exhaustive]
 pub enum ConnectorType {
     /// CHAdeMO, DC.
     Chademo,
@@ -144,6 +145,7 @@ pub enum ConnectorType {
 ///
 /// Spec: `specs/ocpi/2.2/mod_locations.asciidoc` — PowerType enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum PowerType {
     /// AC single phase.
     #[serde(rename = "AC_1_PHASE")]

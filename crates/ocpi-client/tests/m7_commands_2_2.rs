@@ -79,7 +79,10 @@ async fn m7_commands_2_2_start_session_and_result_callback() {
     let (listener, base) = bind().await;
     serve(
         listener,
-        commands_2_2_router(Arc::new(Commands22Config::new())),
+        commands_2_2_router(
+            Arc::new(Commands22Config::new()),
+            ocpi_server::http::Auth::disabled(),
+        ),
     );
 
     let client = OcpiClient::new(url::Url::parse(&format!("{base}/")).unwrap(), TOKEN);
