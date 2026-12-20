@@ -25,13 +25,13 @@ use std::sync::Arc;
 
 use ocpi_client::{ClientError, OcpiClient};
 use ocpi_server::{http::sessions_2_3_0_router, Sessions230Config};
-use ocpi_types::v2_2_1::{AuthMethod, CdrToken, SessionStatus};
-use ocpi_types::v2_3_0::{Price, Session, TaxAmount};
+use ocpi_types::v2_2_1::{AuthMethod, SessionStatus};
+use ocpi_types::v2_3_0::{CdrToken, Price, Session, TaxAmount};
 use ocpi_types::{
     chrono::{Duration, TimeZone as _},
     serde_json::{self, json},
     transport::PaginatedParams,
-    CiString2, CiString3, CiString36, DateTime, TokenType, Utc,
+    CiString2, CiString3, CiString36, DateTime, OpenEnum, TokenType, Utc,
 };
 
 /// The bearer the eMSP presents on its Sender-interface calls.
@@ -42,7 +42,7 @@ fn make_cdr_token() -> CdrToken {
         country_code: CiString2::try_from("CA").unwrap(),
         party_id: CiString3::try_from("TNM").unwrap(),
         uid: CiString36::try_from("012345678").unwrap(),
-        token_type: TokenType::Rfid,
+        token_type: OpenEnum::Known(TokenType::Rfid),
         contract_id: CiString36::try_from("CA8ACC12E46L89").unwrap(),
     }
 }
@@ -180,8 +180,10 @@ async fn m8_sessions_2_3_0_get_list_put_patch_round_trip() {
     let next = meta.next_url.expect("a second page should be advertised");
     assert!(next.contains("offset=2"), "next link: {next}");
 
-    // ── PUT a new Session, then read it back byte-for-byte. ────────────────────
-    let new = make_session("SESSION4", base_ts + Duration::seconds(10));
+    // ── PUT a new Session, then read it back byte-for-byte. Its token has a
+    // type the spec does not list: 2.3.0 `TokenType` is an OpenEnum (#276). ───
+    let mut new = make_session("SESSION4", base_ts + Duration::seconds(10));
+    new.cdr_token.token_type = OpenEnum::Other("ACME_WEARABLE".into());
     client
         .put_session_2_3_0(&sessions_url, "CA", "CPO", "SESSION4", &new)
         .await
@@ -208,6 +210,7 @@ async fn m8_sessions_2_3_0_get_list_put_patch_round_trip() {
         .await
         .expect("GET of the patched Session should return 200");
     assert_eq!(patched.status, SessionStatus::Completed);
+    assert_eq!(patched.cdr_token.token_type.other(), Some("ACME_WEARABLE"));
     assert_north_american_tax(
         patched
             .total_cost
