@@ -1909,7 +1909,11 @@ impl CdrsConfig {
 
     /// Construct the URL for a CDR by its ID.
     fn cdr_url(&self, cdr_id: &str) -> String {
-        format!("{}/cdrs/{cdr_id}", self.base_url.trim_end_matches('/'))
+        format!(
+            "{}/cdrs/{}",
+            self.base_url.trim_end_matches('/'),
+            path_segment(cdr_id)
+        )
     }
 
     /// Store a CDR and return its URL.
@@ -2565,7 +2569,11 @@ impl Cdrs2111Config {
 
     /// Construct the URL for a CDR by its ID.
     fn cdr_url(&self, cdr_id: &str) -> String {
-        format!("{}/cdrs/{cdr_id}", self.base_url.trim_end_matches('/'))
+        format!(
+            "{}/cdrs/{}",
+            self.base_url.trim_end_matches('/'),
+            path_segment(cdr_id)
+        )
     }
 
     /// Store a CDR and return its URL.
@@ -2743,7 +2751,11 @@ impl Cdrs22Config {
 
     /// Construct the URL for a CDR by its ID.
     fn cdr_url(&self, cdr_id: &str) -> String {
-        format!("{}/cdrs/{cdr_id}", self.base_url.trim_end_matches('/'))
+        format!(
+            "{}/cdrs/{}",
+            self.base_url.trim_end_matches('/'),
+            path_segment(cdr_id)
+        )
     }
 
     /// Store a CDR and return its URL.
@@ -2921,7 +2933,11 @@ impl Cdrs230Config {
 
     /// Construct the URL for a CDR by its ID.
     fn cdr_url(&self, cdr_id: &str) -> String {
-        format!("{}/cdrs/{cdr_id}", self.base_url.trim_end_matches('/'))
+        format!(
+            "{}/cdrs/{}",
+            self.base_url.trim_end_matches('/'),
+            path_segment(cdr_id)
+        )
     }
 
     /// Store a CDR and return its URL.
@@ -4120,6 +4136,23 @@ impl std::fmt::Debug for TokensConfig {
             )
             .finish()
     }
+}
+
+/// `id` as one URL path segment, for the URL of a stored object (a CDR's
+/// `Location`, a terminal's retrieval URL). Every byte outside RFC 3986
+/// `unreserved` is percent-encoded: an OCPI id is a `CiString`, any printable
+/// ASCII, and unencoded a `/`, `?`, `#` or `%` in it would name another URL.
+fn path_segment(id: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(id.len());
+    for byte in id.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
 }
 
 fn token_type_str(t: TokenType) -> &'static str {
@@ -6661,16 +6694,18 @@ impl Payments230Config {
     /// Construct the retrieval URL for a terminal by its id.
     fn terminal_url(&self, terminal_id: &str) -> String {
         format!(
-            "{}/payments/terminals/{terminal_id}",
-            self.base_url.trim_end_matches('/')
+            "{}/payments/terminals/{}",
+            self.base_url.trim_end_matches('/'),
+            path_segment(terminal_id)
         )
     }
 
     /// Construct the retrieval URL for a financial-advice confirmation by its id.
     fn confirmation_url(&self, id: &str) -> String {
         format!(
-            "{}/payments/financial-advice-confirmations/{id}",
-            self.base_url.trim_end_matches('/')
+            "{}/payments/financial-advice-confirmations/{}",
+            self.base_url.trim_end_matches('/'),
+            path_segment(id)
         )
     }
 
@@ -13004,6 +13039,21 @@ mod tests {
         assert_eq!(url, "https://example.com/ocpi/2.2.1/cdrs/CDR001");
         let got = cfg.get("CDR001").unwrap();
         assert_eq!(got.id.as_str(), "CDR001");
+    }
+
+    #[test]
+    fn a_cdr_location_url_keeps_an_id_with_reserved_characters_in_one_segment() {
+        let cfg = CdrsConfig::new("https://example.com/ocpi/2.2.1/");
+        let ts = Utc.with_ymd_and_hms(2024, 6, 1, 12, 0, 0).unwrap();
+        let url = cfg.store(make_cdr("A#B/C?D%", ts));
+        assert_eq!(url, "https://example.com/ocpi/2.2.1/cdrs/A%23B%2FC%3FD%25");
+        assert!(cfg.get("A#B/C?D%").is_some());
+    }
+
+    #[test]
+    fn path_segment_leaves_unreserved_characters_alone() {
+        assert_eq!(path_segment("CDR-001_a.b~c"), "CDR-001_a.b~c");
+        assert_eq!(path_segment("a b+c&d=e;f"), "a%20b%2Bc%26d%3De%3Bf");
     }
 
     #[test]

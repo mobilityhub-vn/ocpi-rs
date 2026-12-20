@@ -169,17 +169,33 @@ fn select_version<'a>(remote: &'a [Version], supported: &[VersionNumber]) -> Opt
     remote.iter().find(|v| v.version == chosen)
 }
 
-/// Append URL path `segments` to a base endpoint URL, collapsing any single
-/// trailing slash on the base so the result has exactly one separator per
-/// segment. Used to build Sender-interface object URLs such as
-/// `{locations_url}/{location_id}/{evse_uid}/{connector_id}`.
-fn join_segments(base: &str, segments: &[&str]) -> String {
-    let mut url = base.trim_end_matches('/').to_string();
-    for seg in segments {
-        url.push('/');
-        url.push_str(seg);
+/// The URL of an object under a module endpoint: `base`, then each of
+/// `segments` as one path segment, percent-encoded. Builds Receiver and Sender
+/// object URLs such as `{locations_url}/{location_id}/{evse_uid}/{connector_id}`.
+///
+/// An OCPI id is a `CiString`, which may hold any printable ASCII. Joined as
+/// raw text, an id holding `/`, `?`, `#` or `%` would address another object:
+/// `A#B` would become `…/A`. Each segment is therefore encoded on its own, so
+/// the remote reads back the id that was sent.
+///
+/// A trailing slash on `base` is dropped, and a query on it is kept.
+///
+/// # Errors
+///
+/// - [`ClientError::Url`] when `base` is not an absolute `http(s)`-like URL.
+/// - [`ClientError::PathSegment`] for an empty, `.` or `..` segment: URL
+///   normalisation (RFC 3986 §5.2.4) removes those, so the request would reach
+///   the collection or its parent rather than the object.
+fn endpoint_url(base: &str, segments: &[&str]) -> Result<Url, ClientError> {
+    if let Some(bad) = segments.iter().find(|s| matches!(**s, "" | "." | "..")) {
+        return Err(ClientError::PathSegment((*bad).to_owned()));
     }
-    url
+    let mut url = Url::parse(base.trim_end_matches('/'))?;
+    url.path_segments_mut()
+        .map_err(|()| url::ParseError::RelativeUrlWithCannotBeABaseBase)?
+        .pop_if_empty()
+        .extend(segments);
+    Ok(url)
 }
 
 /// Build a ChargingProfiles receiver-interface object URL:
@@ -188,9 +204,9 @@ fn join_segments(base: &str, segments: &[&str]) -> String {
 /// Per `mod_charging_profiles.asciidoc` the GET/PUT/DELETE receiver endpoints are
 /// all keyed by `session_id` as a single trailing path segment; the GET and
 /// DELETE query parameters (`duration`, `response_url`) are appended by the
-/// caller. Returns a parse error if the resulting URL is malformed.
-fn charging_profile_url(base: &str, session_id: &str) -> Result<Url, url::ParseError> {
-    Url::parse(&join_segments(base, &[session_id]))
+/// caller. See [`endpoint_url`] for the errors.
+fn charging_profile_url(base: &str, session_id: &str) -> Result<Url, ClientError> {
+    endpoint_url(base, &[session_id])
 }
 
 // ── HTTP client and response handling ──────────────────────────────────────
@@ -903,16 +919,10 @@ impl OcpiClient {
         party_id: &str,
         session_id: &str,
     ) -> Result<Session, ClientError> {
-        let endpoint = format!(
-            "{}/{}/{}/{}",
-            url.trim_end_matches('/'),
-            country_code,
-            party_id,
-            session_id,
-        );
+        let endpoint = endpoint_url(url, &[country_code, party_id, session_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -941,16 +951,10 @@ impl OcpiClient {
         session_id: &str,
         session: &Session,
     ) -> Result<(), ClientError> {
-        let endpoint = format!(
-            "{}/{}/{}/{}",
-            url.trim_end_matches('/'),
-            country_code,
-            party_id,
-            session_id,
-        );
+        let endpoint = endpoint_url(url, &[country_code, party_id, session_id])?;
         let response = self
             .http
-            .put(url::Url::parse(&endpoint)?)
+            .put(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .json(session)
@@ -979,16 +983,10 @@ impl OcpiClient {
         session_id: &str,
         partial: &T,
     ) -> Result<(), ClientError> {
-        let endpoint = format!(
-            "{}/{}/{}/{}",
-            url.trim_end_matches('/'),
-            country_code,
-            party_id,
-            session_id,
-        );
+        let endpoint = endpoint_url(url, &[country_code, party_id, session_id])?;
         let response = self
             .http
-            .patch(url::Url::parse(&endpoint)?)
+            .patch(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .json(partial)
@@ -1018,14 +1016,10 @@ impl OcpiClient {
         session_id: &str,
         preferences: &ChargingPreferences,
     ) -> Result<ChargingPreferencesResponse, ClientError> {
-        let endpoint = format!(
-            "{}/{}/charging_preferences",
-            url.trim_end_matches('/'),
-            session_id,
-        );
+        let endpoint = endpoint_url(url, &[session_id, "charging_preferences"])?;
         let response = self
             .http
-            .put(url::Url::parse(&endpoint)?)
+            .put(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .json(preferences)
@@ -1096,10 +1090,10 @@ impl OcpiClient {
     /// Returns [`ClientError::NotFound`] when the remote responds with OCPI
     /// status code `2003`, or [`ClientError`] for other failures.
     pub async fn get_cdr(&self, url: &str, cdr_id: &str) -> Result<Cdr, ClientError> {
-        let endpoint = format!("{}/{cdr_id}", url.trim_end_matches('/'));
+        let endpoint = endpoint_url(url, &[cdr_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -1204,10 +1198,10 @@ impl OcpiClient {
         url: &str,
         location_id: &str,
     ) -> Result<Location, ClientError> {
-        let endpoint = join_segments(url, &[location_id]);
+        let endpoint = endpoint_url(url, &[location_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -1234,10 +1228,10 @@ impl OcpiClient {
         location_id: &str,
         evse_uid: &str,
     ) -> Result<Evse, ClientError> {
-        let endpoint = join_segments(url, &[location_id, evse_uid]);
+        let endpoint = endpoint_url(url, &[location_id, evse_uid])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -1265,10 +1259,10 @@ impl OcpiClient {
         evse_uid: &str,
         connector_id: &str,
     ) -> Result<Connector, ClientError> {
-        let endpoint = join_segments(url, &[location_id, evse_uid, connector_id]);
+        let endpoint = endpoint_url(url, &[location_id, evse_uid, connector_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -1354,10 +1348,10 @@ impl OcpiClient {
         url: &str,
         location_id: &str,
     ) -> Result<Location2111, ClientError> {
-        let endpoint = join_segments(url, &[location_id]);
+        let endpoint = endpoint_url(url, &[location_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -1383,10 +1377,10 @@ impl OcpiClient {
         location_id: &str,
         evse_uid: &str,
     ) -> Result<Evse2111, ClientError> {
-        let endpoint = join_segments(url, &[location_id, evse_uid]);
+        let endpoint = endpoint_url(url, &[location_id, evse_uid])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -1413,10 +1407,10 @@ impl OcpiClient {
         evse_uid: &str,
         connector_id: &str,
     ) -> Result<Connector2111, ClientError> {
-        let endpoint = join_segments(url, &[location_id, evse_uid, connector_id]);
+        let endpoint = endpoint_url(url, &[location_id, evse_uid, connector_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -1506,10 +1500,10 @@ impl OcpiClient {
         url: &str,
         location_id: &str,
     ) -> Result<Location22, ClientError> {
-        let endpoint = join_segments(url, &[location_id]);
+        let endpoint = endpoint_url(url, &[location_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .send()
             .await?;
@@ -1534,10 +1528,10 @@ impl OcpiClient {
         location_id: &str,
         evse_uid: &str,
     ) -> Result<Evse22, ClientError> {
-        let endpoint = join_segments(url, &[location_id, evse_uid]);
+        let endpoint = endpoint_url(url, &[location_id, evse_uid])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .send()
             .await?;
@@ -1563,10 +1557,10 @@ impl OcpiClient {
         evse_uid: &str,
         connector_id: &str,
     ) -> Result<Connector22, ClientError> {
-        let endpoint = join_segments(url, &[location_id, evse_uid, connector_id]);
+        let endpoint = endpoint_url(url, &[location_id, evse_uid, connector_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .send()
             .await?;
@@ -1654,10 +1648,10 @@ impl OcpiClient {
         url: &str,
         location_id: &str,
     ) -> Result<Location230, ClientError> {
-        let endpoint = join_segments(url, &[location_id]);
+        let endpoint = endpoint_url(url, &[location_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .send()
             .await?;
@@ -1682,10 +1676,10 @@ impl OcpiClient {
         location_id: &str,
         evse_uid: &str,
     ) -> Result<Evse230, ClientError> {
-        let endpoint = join_segments(url, &[location_id, evse_uid]);
+        let endpoint = endpoint_url(url, &[location_id, evse_uid])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .send()
             .await?;
@@ -1711,10 +1705,10 @@ impl OcpiClient {
         evse_uid: &str,
         connector_id: &str,
     ) -> Result<Connector230, ClientError> {
-        let endpoint = join_segments(url, &[location_id, evse_uid, connector_id]);
+        let endpoint = endpoint_url(url, &[location_id, evse_uid, connector_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .send()
             .await?;
@@ -1805,10 +1799,10 @@ impl OcpiClient {
         party_id: &str,
         session_id: &str,
     ) -> Result<Session2111, ClientError> {
-        let endpoint = join_segments(url, &[country_code, party_id, session_id]);
+        let endpoint = endpoint_url(url, &[country_code, party_id, session_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -1835,10 +1829,10 @@ impl OcpiClient {
         session_id: &str,
         session: &Session2111,
     ) -> Result<(), ClientError> {
-        let endpoint = join_segments(url, &[country_code, party_id, session_id]);
+        let endpoint = endpoint_url(url, &[country_code, party_id, session_id])?;
         let response = self
             .http
-            .put(url::Url::parse(&endpoint)?)
+            .put(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .json(session)
@@ -1868,10 +1862,10 @@ impl OcpiClient {
         session_id: &str,
         partial: &T,
     ) -> Result<(), ClientError> {
-        let endpoint = join_segments(url, &[country_code, party_id, session_id]);
+        let endpoint = endpoint_url(url, &[country_code, party_id, session_id])?;
         let response = self
             .http
-            .patch(url::Url::parse(&endpoint)?)
+            .patch(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .json(partial)
@@ -1956,10 +1950,10 @@ impl OcpiClient {
     /// - [`ClientError::NotFound`] when the remote responds with HTTP 404.
     /// - [`ClientError::EmptyData`] if the success envelope carries no data.
     pub async fn get_cdr_2_1_1(&self, url: &str, cdr_id: &str) -> Result<Cdr2111, ClientError> {
-        let endpoint = format!("{}/{cdr_id}", url.trim_end_matches('/'));
+        let endpoint = endpoint_url(url, &[cdr_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -2070,10 +2064,10 @@ impl OcpiClient {
     /// - [`ClientError::NotFound`] when the remote responds with HTTP 404.
     /// - [`ClientError::EmptyData`] if the success envelope carries no data.
     pub async fn get_cdr_2_2(&self, url: &str, cdr_id: &str) -> Result<Cdr22, ClientError> {
-        let endpoint = format!("{}/{cdr_id}", url.trim_end_matches('/'));
+        let endpoint = endpoint_url(url, &[cdr_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .send()
             .await?;
@@ -2176,16 +2170,10 @@ impl OcpiClient {
         party_id: &str,
         tariff_id: &str,
     ) -> Result<Tariff, ClientError> {
-        let endpoint = format!(
-            "{}/{}/{}/{}",
-            url.trim_end_matches('/'),
-            country_code,
-            party_id,
-            tariff_id,
-        );
+        let endpoint = endpoint_url(url, &[country_code, party_id, tariff_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -2212,16 +2200,10 @@ impl OcpiClient {
         tariff_id: &str,
         tariff: &Tariff,
     ) -> Result<(), ClientError> {
-        let endpoint = format!(
-            "{}/{}/{}/{}",
-            url.trim_end_matches('/'),
-            country_code,
-            party_id,
-            tariff_id,
-        );
+        let endpoint = endpoint_url(url, &[country_code, party_id, tariff_id])?;
         let response = self
             .http
-            .put(url::Url::parse(&endpoint)?)
+            .put(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .json(tariff)
@@ -2245,16 +2227,10 @@ impl OcpiClient {
         party_id: &str,
         tariff_id: &str,
     ) -> Result<(), ClientError> {
-        let endpoint = format!(
-            "{}/{}/{}/{}",
-            url.trim_end_matches('/'),
-            country_code,
-            party_id,
-            tariff_id,
-        );
+        let endpoint = endpoint_url(url, &[country_code, party_id, tariff_id])?;
         let response = self
             .http
-            .delete(url::Url::parse(&endpoint)?)
+            .delete(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -2338,16 +2314,10 @@ impl OcpiClient {
         party_id: &str,
         tariff_id: &str,
     ) -> Result<Tariff2111, ClientError> {
-        let endpoint = format!(
-            "{}/{}/{}/{}",
-            url.trim_end_matches('/'),
-            country_code,
-            party_id,
-            tariff_id,
-        );
+        let endpoint = endpoint_url(url, &[country_code, party_id, tariff_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -2374,16 +2344,10 @@ impl OcpiClient {
         tariff_id: &str,
         tariff: &Tariff2111,
     ) -> Result<(), ClientError> {
-        let endpoint = format!(
-            "{}/{}/{}/{}",
-            url.trim_end_matches('/'),
-            country_code,
-            party_id,
-            tariff_id,
-        );
+        let endpoint = endpoint_url(url, &[country_code, party_id, tariff_id])?;
         let response = self
             .http
-            .put(url::Url::parse(&endpoint)?)
+            .put(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .json(tariff)
@@ -2407,16 +2371,10 @@ impl OcpiClient {
         party_id: &str,
         tariff_id: &str,
     ) -> Result<(), ClientError> {
-        let endpoint = format!(
-            "{}/{}/{}/{}",
-            url.trim_end_matches('/'),
-            country_code,
-            party_id,
-            tariff_id,
-        );
+        let endpoint = endpoint_url(url, &[country_code, party_id, tariff_id])?;
         let response = self
             .http
-            .delete(url::Url::parse(&endpoint)?)
+            .delete(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -2507,8 +2465,7 @@ impl OcpiClient {
         token_type: TokenType2111,
         token: &Token2111,
     ) -> Result<(), ClientError> {
-        let base = join_segments(url, &[country_code, party_id, token_uid]);
-        let mut parsed = url::Url::parse(&base)?;
+        let mut parsed = endpoint_url(url, &[country_code, party_id, token_uid])?;
         parsed
             .query_pairs_mut()
             .append_pair("type", token_type_2_1_1_str(token_type));
@@ -2545,8 +2502,7 @@ impl OcpiClient {
         token_type: TokenType2111,
         partial: &T,
     ) -> Result<(), ClientError> {
-        let base = join_segments(url, &[country_code, party_id, token_uid]);
-        let mut parsed = url::Url::parse(&base)?;
+        let mut parsed = endpoint_url(url, &[country_code, party_id, token_uid])?;
         parsed
             .query_pairs_mut()
             .append_pair("type", token_type_2_1_1_str(token_type));
@@ -2587,8 +2543,7 @@ impl OcpiClient {
         token_type: TokenType2111,
         location: Option<&LocationReferences2111>,
     ) -> Result<AuthorizationInfo2111, ClientError> {
-        let base = format!("{}/{token_uid}/authorize", url.trim_end_matches('/'));
-        let mut parsed = url::Url::parse(&base)?;
+        let mut parsed = endpoint_url(url, &[token_uid, "authorize"])?;
         parsed
             .query_pairs_mut()
             .append_pair("type", token_type_2_1_1_str(token_type));
@@ -2681,14 +2636,7 @@ impl OcpiClient {
         token_type: TokenType,
         token: &Token,
     ) -> Result<(), ClientError> {
-        let base = format!(
-            "{}/{}/{}/{}",
-            url.trim_end_matches('/'),
-            country_code,
-            party_id,
-            token_uid,
-        );
-        let mut parsed = url::Url::parse(&base)?;
+        let mut parsed = endpoint_url(url, &[country_code, party_id, token_uid])?;
         parsed
             .query_pairs_mut()
             .append_pair("type", token_type_str(token_type));
@@ -2720,14 +2668,7 @@ impl OcpiClient {
         token_type: TokenType,
         partial: &T,
     ) -> Result<(), ClientError> {
-        let base = format!(
-            "{}/{}/{}/{}",
-            url.trim_end_matches('/'),
-            country_code,
-            party_id,
-            token_uid,
-        );
-        let mut parsed = url::Url::parse(&base)?;
+        let mut parsed = endpoint_url(url, &[country_code, party_id, token_uid])?;
         parsed
             .query_pairs_mut()
             .append_pair("type", token_type_str(token_type));
@@ -2766,8 +2707,7 @@ impl OcpiClient {
         token_type: TokenType,
         location: Option<&LocationReferences>,
     ) -> Result<AuthorizationInfo, ClientError> {
-        let base = format!("{}/{token_uid}/authorize", url.trim_end_matches('/'));
-        let mut parsed = url::Url::parse(&base)?;
+        let mut parsed = endpoint_url(url, &[token_uid, "authorize"])?;
         parsed
             .query_pairs_mut()
             .append_pair("type", token_type_str(token_type));
@@ -2800,8 +2740,7 @@ impl OcpiClient {
             .ok()
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_default();
-        let url = format!("{}/{}", commands_url.trim_end_matches('/'), type_str);
-        let parsed = url::Url::parse(&url)?;
+        let parsed = endpoint_url(commands_url, &[&type_str])?;
         let response = self
             .http
             .post(parsed)
@@ -2934,8 +2873,7 @@ impl OcpiClient {
             .ok()
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_default();
-        let url = format!("{}/{}", commands_url.trim_end_matches('/'), type_str);
-        let parsed = url::Url::parse(&url)?;
+        let parsed = endpoint_url(commands_url, &[&type_str])?;
         let response = self
             .http
             .post(parsed)
@@ -3309,15 +3247,10 @@ impl OcpiClient {
         party_id: &str,
         info: &ClientInfo,
     ) -> Result<(), ClientError> {
-        let endpoint = format!(
-            "{}/{}/{}",
-            url.trim_end_matches('/'),
-            country_code,
-            party_id
-        );
+        let endpoint = endpoint_url(url, &[country_code, party_id])?;
         let response = self
             .http
-            .put(url::Url::parse(&endpoint)?)
+            .put(endpoint)
             .header("Authorization", self.auth_header_value())
             .json(info)
             .send()
@@ -3345,15 +3278,10 @@ impl OcpiClient {
         country_code: &str,
         party_id: &str,
     ) -> Result<ClientInfo, ClientError> {
-        let endpoint = format!(
-            "{}/{}/{}",
-            url.trim_end_matches('/'),
-            country_code,
-            party_id
-        );
+        let endpoint = endpoint_url(url, &[country_code, party_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .send()
             .await?;
@@ -3483,10 +3411,10 @@ impl OcpiClient {
         url: &str,
         terminal_id: &str,
     ) -> Result<Terminal, ClientError> {
-        let endpoint = format!("{}/{terminal_id}", url.trim_end_matches('/'));
+        let endpoint = endpoint_url(url, &[terminal_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -3527,10 +3455,10 @@ impl OcpiClient {
         url: &str,
         terminal: &Terminal,
     ) -> Result<Option<Terminal>, ClientError> {
-        let endpoint = format!("{}/activate", url.trim_end_matches('/'));
+        let endpoint = endpoint_url(url, &["activate"])?;
         let response = self
             .http
-            .post(url::Url::parse(&endpoint)?)
+            .post(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .json(terminal)
@@ -3559,10 +3487,10 @@ impl OcpiClient {
         url: &str,
         terminal_id: &str,
     ) -> Result<(), ClientError> {
-        let endpoint = format!("{}/{terminal_id}/deactivate", url.trim_end_matches('/'));
+        let endpoint = endpoint_url(url, &[terminal_id, "deactivate"])?;
         let response = self
             .http
-            .post(url::Url::parse(&endpoint)?)
+            .post(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -3593,10 +3521,10 @@ impl OcpiClient {
         terminal_id: &str,
         terminal: &Terminal,
     ) -> Result<(), ClientError> {
-        let endpoint = format!("{}/{terminal_id}", url.trim_end_matches('/'));
+        let endpoint = endpoint_url(url, &[terminal_id])?;
         let response = self
             .http
-            .put(url::Url::parse(&endpoint)?)
+            .put(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .json(terminal)
@@ -3630,10 +3558,10 @@ impl OcpiClient {
         terminal_id: &str,
         partial: &T,
     ) -> Result<(), ClientError> {
-        let endpoint = format!("{}/{terminal_id}", url.trim_end_matches('/'));
+        let endpoint = endpoint_url(url, &[terminal_id])?;
         let response = self
             .http
-            .patch(url::Url::parse(&endpoint)?)
+            .patch(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .json(partial)
@@ -3716,10 +3644,10 @@ impl OcpiClient {
         url: &str,
         id: &str,
     ) -> Result<FinancialAdviceConfirmation, ClientError> {
-        let endpoint = format!("{}/{id}", url.trim_end_matches('/'));
+        let endpoint = endpoint_url(url, &[id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -3815,10 +3743,10 @@ impl OcpiClient {
         party_id: &str,
         session_id: &str,
     ) -> Result<Session230, ClientError> {
-        let endpoint = join_segments(url, &[country_code, party_id, session_id]);
+        let endpoint = endpoint_url(url, &[country_code, party_id, session_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -3845,10 +3773,10 @@ impl OcpiClient {
         session_id: &str,
         session: &Session230,
     ) -> Result<(), ClientError> {
-        let endpoint = join_segments(url, &[country_code, party_id, session_id]);
+        let endpoint = endpoint_url(url, &[country_code, party_id, session_id])?;
         let response = self
             .http
-            .put(url::Url::parse(&endpoint)?)
+            .put(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .json(session)
@@ -3878,10 +3806,10 @@ impl OcpiClient {
         session_id: &str,
         partial: &T,
     ) -> Result<(), ClientError> {
-        let endpoint = join_segments(url, &[country_code, party_id, session_id]);
+        let endpoint = endpoint_url(url, &[country_code, party_id, session_id])?;
         let response = self
             .http
-            .patch(url::Url::parse(&endpoint)?)
+            .patch(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .json(partial)
@@ -3968,10 +3896,10 @@ impl OcpiClient {
     /// - [`ClientError::NotFound`] when the remote responds with HTTP 404.
     /// - [`ClientError::EmptyData`] if the success envelope carries no data.
     pub async fn get_cdr_2_3_0(&self, url: &str, cdr_id: &str) -> Result<Cdr230, ClientError> {
-        let endpoint = format!("{}/{cdr_id}", url.trim_end_matches('/'));
+        let endpoint = endpoint_url(url, &[cdr_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -4084,16 +4012,10 @@ impl OcpiClient {
         party_id: &str,
         tariff_id: &str,
     ) -> Result<Tariff230, ClientError> {
-        let endpoint = format!(
-            "{}/{}/{}/{}",
-            url.trim_end_matches('/'),
-            country_code,
-            party_id,
-            tariff_id,
-        );
+        let endpoint = endpoint_url(url, &[country_code, party_id, tariff_id])?;
         let response = self
             .http
-            .get(url::Url::parse(&endpoint)?)
+            .get(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -4120,16 +4042,10 @@ impl OcpiClient {
         tariff_id: &str,
         tariff: &Tariff230,
     ) -> Result<(), ClientError> {
-        let endpoint = format!(
-            "{}/{}/{}/{}",
-            url.trim_end_matches('/'),
-            country_code,
-            party_id,
-            tariff_id,
-        );
+        let endpoint = endpoint_url(url, &[country_code, party_id, tariff_id])?;
         let response = self
             .http
-            .put(url::Url::parse(&endpoint)?)
+            .put(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .json(tariff)
@@ -4153,16 +4069,10 @@ impl OcpiClient {
         party_id: &str,
         tariff_id: &str,
     ) -> Result<(), ClientError> {
-        let endpoint = format!(
-            "{}/{}/{}/{}",
-            url.trim_end_matches('/'),
-            country_code,
-            party_id,
-            tariff_id,
-        );
+        let endpoint = endpoint_url(url, &[country_code, party_id, tariff_id])?;
         let response = self
             .http
-            .delete(url::Url::parse(&endpoint)?)
+            .delete(endpoint)
             .header("Authorization", self.auth_header_value())
             .ocpi_routing(&self.routing)
             .send()
@@ -4377,8 +4287,8 @@ impl LegacyVersionFetcher for OcpiVersionFetcher {
 #[cfg(test)]
 mod tests {
     use super::{
-        charging_profile_url, fetch_auth_header, join_segments, negotiate_version, parse_fetch_url,
-        select_version, OcpiClient, OcpiRoutingExt, OcpiVersionFetcher,
+        charging_profile_url, endpoint_url, fetch_auth_header, negotiate_version, parse_fetch_url,
+        select_version, ClientError, OcpiClient, OcpiRoutingExt, OcpiVersionFetcher,
     };
     use ocpi_server::{FetchError, VersionFetcher};
     use ocpi_types::transport::{
@@ -4666,55 +4576,83 @@ mod tests {
         assert!(!client.compat_raw_token);
     }
 
-    // ── Locations URL building (join_segments) ────────────────────────────────
+    // ── Object URL building (endpoint_url) ────────────────────────────────────
 
-    #[test]
-    fn join_segments_single_location() {
-        let base = "https://server.com/ocpi/cpo/2.2.1/locations";
-        assert_eq!(
-            join_segments(base, &["LOC1"]),
-            "https://server.com/ocpi/cpo/2.2.1/locations/LOC1"
-        );
+    fn url_of(base: &str, segments: &[&str]) -> String {
+        endpoint_url(base, segments).unwrap().to_string()
     }
 
     #[test]
-    fn join_segments_trims_trailing_slash() {
-        // A base with a trailing slash must not produce a double separator.
-        let base = "https://server.com/ocpi/cpo/2.2.1/locations/";
-        assert_eq!(
-            join_segments(base, &["LOC1"]),
-            "https://server.com/ocpi/cpo/2.2.1/locations/LOC1"
-        );
-    }
-
-    #[test]
-    fn join_segments_evse_and_connector() {
+    fn endpoint_url_appends_each_segment() {
         let base = "https://server.com/ocpi/cpo/2.2.1/locations";
         assert_eq!(
-            join_segments(base, &["LOC1", "3256"]),
-            "https://server.com/ocpi/cpo/2.2.1/locations/LOC1/3256"
+            url_of(base, &["LOC1"]),
+            "https://server.com/ocpi/cpo/2.2.1/locations/LOC1"
         );
         assert_eq!(
-            join_segments(base, &["LOC1", "3256", "1"]),
+            url_of(base, &["LOC1", "3256", "1"]),
             "https://server.com/ocpi/cpo/2.2.1/locations/LOC1/3256/1"
         );
     }
 
     #[test]
-    fn join_segments_no_segments_returns_trimmed_base() {
+    fn endpoint_url_drops_a_trailing_slash_and_keeps_a_query() {
         assert_eq!(
-            join_segments("https://server.com/locations/", &[]),
-            "https://server.com/locations"
+            url_of("https://server.com/ocpi/locations/", &["LOC1"]),
+            "https://server.com/ocpi/locations/LOC1"
+        );
+        assert_eq!(
+            url_of("https://server.com", &["LOC1"]),
+            "https://server.com/LOC1"
+        );
+        assert_eq!(
+            url_of("https://server.com/ocpi/locations?k=v", &["LOC1"]),
+            "https://server.com/ocpi/locations/LOC1?k=v"
         );
     }
 
     #[test]
-    fn join_segments_result_parses_as_url() {
-        let url = join_segments(
-            "https://server.com/ocpi/cpo/2.2.1/locations",
-            &["LOC1", "3256", "1"],
+    fn endpoint_url_encodes_characters_that_would_address_another_object() {
+        // `CiString` allows any printable ASCII. Unencoded, `#` would start a
+        // fragment, `?` a query and `/` another segment: each would cut the id.
+        let base = "https://cpo.example/tokens";
+        assert_eq!(
+            url_of(base, &["DE", "TNM", "A#B"]),
+            "https://cpo.example/tokens/DE/TNM/A%23B"
         );
-        assert!(url::Url::parse(&url).is_ok());
+        assert_eq!(url_of(base, &["A?B"]), "https://cpo.example/tokens/A%3FB");
+        assert_eq!(url_of(base, &["A/B"]), "https://cpo.example/tokens/A%2FB");
+        // `%` is encoded too, so an id that looks percent-encoded arrives as sent.
+        assert_eq!(url_of(base, &["50%"]), "https://cpo.example/tokens/50%25");
+        assert_eq!(url_of(base, &["A B"]), "https://cpo.example/tokens/A%20B");
+    }
+
+    #[test]
+    fn endpoint_url_refuses_segments_that_normalisation_removes() {
+        for bad in ["", ".", ".."] {
+            let err = endpoint_url("https://cpo.example/tokens", &["DE", bad]).unwrap_err();
+            assert!(
+                matches!(&err, ClientError::PathSegment(s) if s == bad),
+                "{bad:?}: {err:?}"
+            );
+        }
+        // A dot inside an id is fine.
+        assert_eq!(
+            url_of("https://cpo.example/tokens", &["a..b"]),
+            "https://cpo.example/tokens/a..b"
+        );
+    }
+
+    #[test]
+    fn endpoint_url_refuses_a_base_that_is_not_a_url() {
+        assert!(matches!(
+            endpoint_url("not a url", &["LOC1"]),
+            Err(ClientError::Url(_))
+        ));
+        assert!(matches!(
+            endpoint_url("mailto:cpo@example.com", &["LOC1"]),
+            Err(ClientError::Url(_))
+        ));
     }
 
     // ── ChargingProfiles URL building ─────────────────────────────────────────

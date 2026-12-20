@@ -12,6 +12,11 @@ pub enum ClientError {
     #[error("invalid URL: {0}")]
     Url(#[from] url::ParseError),
 
+    /// An id cannot be sent as a URL path segment. URL normalisation removes an
+    /// empty, `.` or `..` segment, so the request would reach another resource.
+    #[error("{0:?} cannot be sent as a URL path segment")]
+    PathSegment(String),
+
     /// The remote answered with an HTTP success status and an OCPI status code
     /// outside the `1xxx` (success) range.
     #[error("OCPI status {code}: {message}", code = .code.code(), message = .message.as_deref().unwrap_or(.code.message()))]
