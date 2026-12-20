@@ -19,6 +19,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   OpenEnum in 2.3.0, so a command the spec does not list goes to `handle_other_command`, and the
   placeholder answers `NOT_SUPPORTED`. A body that is not the listed command's object gets HTTP 400
   with OCPI status 2001 (#276).
+- `OcpiClient::{start_session_2_3_0, reserve_now_2_3_0, post_command_2_3_0}`: the client side.
+  `post_command_2_3_0` takes the command as `&OpenEnum<CommandType>`, so a command the spec does not
+  list can be sent (#276).
 
 ### Changed
 

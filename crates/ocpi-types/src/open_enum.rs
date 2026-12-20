@@ -23,10 +23,11 @@
 //! The 2.1.1, 2.2 and 2.2.1 types stay closed: those versions do not allow
 //! other values, so an unknown one is an error there.
 //!
-//! `CommandType` is an OpenEnum in 2.3.0 too: the server's
-//! `commands_2_3_0_router` passes a command the spec does not list to its
-//! handler, which answers `NOT_SUPPORTED` by default. The client has no 2.3.0
-//! Commands methods yet (#276). A `v2_3_0::Token` of any type is carried by the
+//! `CommandType` is an OpenEnum in 2.3.0 too. It names the command in the URL,
+//! not a field: the client's `post_command_2_3_0` takes an
+//! `&OpenEnum<CommandType>`, and the server's `commands_2_3_0_router` passes a
+//! command the spec does not list to its handler, which answers
+//! `NOT_SUPPORTED` by default. A `v2_3_0::Token` of any type is carried by the
 //! client's `…_token…_2_3_0` methods and the server's `tokens_2_3_0_router`.
 //! `ImageCategory` is not checked in any version: `Image::category` is a plain
 //! string.
