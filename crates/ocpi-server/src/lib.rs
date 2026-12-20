@@ -71,6 +71,11 @@ use ocpi_types::v2_1_1::{
     AuthorizationInfo as AuthorizationInfo2111, LocationReferences as LocationReferences2111,
     Token as Token2111, TokenType as TokenType2111,
 };
+// The OCPI 2.3.0 Tokens objects — the 2.2.1 shape with an open `TokenType`
+// (#276) — aliased to keep the 2.2.1 names above unqualified. See
+// [`Tokens230Config`].
+use ocpi_types::v2_3_0::{AuthorizationInfo as AuthorizationInfo230, Token as Token230};
+use ocpi_types::OpenEnum;
 // The OCPI 2.1.1 Locations objects (required `type`, no `country_code`/`party_id`
 // on the object, singular `Connector.tariff_id`), aliased to keep them distinct
 // from the root-exported 2.2.1 `Location`/`Evse`/`Connector`. The receiver
@@ -4343,6 +4348,346 @@ impl TokensHandler for TokensConfig {
     }
 }
 
+// ── Tokens230Handler (OCPI 2.3.0) ───────────────────────────────────────────────
+
+/// The `?type=` value of an OCPI 2.3.0 token: a listed [`TokenType`] as spelled
+/// on the wire, or the partner's own value as received.
+fn open_token_type_str(token_type: &OpenEnum<TokenType>) -> &str {
+    match token_type {
+        OpenEnum::Known(known) => known.as_str(),
+        OpenEnum::Other(text) => text,
+    }
+}
+
+/// Handles the **OCPI 2.3.0** Tokens module endpoints.
+///
+/// The same interfaces as the 2.2.1 [`TokensHandler`]. The one difference is
+/// that 2.3.0 makes `TokenType` an `OpenEnum` (#276): a token's `type`, and the
+/// `?type=` parameter that selects it, may be a value the spec does not list.
+/// Such a token is stored, served and authorized under that type.
+///
+/// Spec: `specs/ocpi/2.3.0/mod_tokens.asciidoc` — *Tokens* module.
+#[allow(async_fn_in_trait)]
+pub trait Tokens230Handler {
+    /// Paginated list of tokens — sender interface (`GET /tokens`).
+    ///
+    /// Returns `(page_items, total_count)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError`] if the query cannot be executed.
+    async fn get_tokens(
+        &self,
+        date_from: DateTime<Utc>,
+        date_to: Option<DateTime<Utc>>,
+        offset: u32,
+        limit: u32,
+    ) -> Result<(Vec<Token230>, u32), ServerError>;
+
+    /// Fetch a single token by its composite key — receiver interface
+    /// (`GET /tokens/{country_code}/{party_id}/{token_uid}?type=`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError::NotFound`] when the token does not exist.
+    async fn get_token(
+        &self,
+        country_code: &str,
+        party_id: &str,
+        token_uid: &str,
+        token_type: &OpenEnum<TokenType>,
+    ) -> Result<Token230, ServerError>;
+
+    /// Create or replace a token — receiver interface (`PUT`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError`] on storage failure.
+    async fn put_token(
+        &self,
+        country_code: &str,
+        party_id: &str,
+        token_uid: &str,
+        token_type: &OpenEnum<TokenType>,
+        token: Token230,
+    ) -> Result<(), ServerError>;
+
+    /// Apply a JSON merge-patch (RFC 7396) to an existing token — receiver
+    /// interface (`PATCH`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError::NotFound`] when the token does not exist.
+    async fn patch_token(
+        &self,
+        country_code: &str,
+        party_id: &str,
+        token_uid: &str,
+        token_type: &OpenEnum<TokenType>,
+        partial: ocpi_types::serde_json::Value,
+    ) -> Result<(), ServerError>;
+
+    /// Real-time authorization — sender interface
+    /// (`POST /tokens/{token_uid}/authorize?type=`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError::UnknownToken`] (OCPI 2004) when the token is
+    /// not found in this eMSP's system.
+    async fn authorize(
+        &self,
+        token_uid: &str,
+        token_type: &OpenEnum<TokenType>,
+        location: Option<LocationReferences>,
+    ) -> Result<AuthorizationInfo230, ServerError>;
+}
+
+// ── Tokens230Config (OCPI 2.3.0) ────────────────────────────────────────────────
+
+/// Thread-safe in-memory **OCPI 2.3.0** tokens store for use with
+/// [`http::tokens_2_3_0_router`].
+///
+/// Mirrors [`TokensConfig`] but stores the 2.3.0 [`Token230`], whose `type` may
+/// be a value the spec does not list. Tokens are keyed by
+/// `(country_code, party_id, token_uid, type)`, the type as spelled on the wire.
+/// The key is a tuple, not a joined string, because a partner's own type may
+/// contain any printable character, `/` included. Wrap in `Arc` to share across
+/// axum handlers or multiple threads.
+pub struct Tokens230Config {
+    tokens: std::sync::RwLock<std::collections::HashMap<Token230Key, Token230>>,
+}
+
+/// `(country_code, party_id, token_uid, type)`.
+type Token230Key = (String, String, String, String);
+
+impl std::fmt::Debug for Tokens230Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tokens230Config")
+            .field(
+                "token_count",
+                &self.tokens.read().map(|m| m.len()).unwrap_or(0),
+            )
+            .finish()
+    }
+}
+
+impl Tokens230Config {
+    /// Create an empty tokens store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            tokens: std::sync::RwLock::new(std::collections::HashMap::new()),
+        }
+    }
+
+    fn composite_key(
+        country_code: &str,
+        party_id: &str,
+        token_uid: &str,
+        token_type: &OpenEnum<TokenType>,
+    ) -> Token230Key {
+        (
+            country_code.to_owned(),
+            party_id.to_owned(),
+            token_uid.to_owned(),
+            open_token_type_str(token_type).to_owned(),
+        )
+    }
+
+    /// Insert or replace a token.
+    pub fn put(
+        &self,
+        country_code: &str,
+        party_id: &str,
+        token_uid: &str,
+        token_type: &OpenEnum<TokenType>,
+        token: Token230,
+    ) {
+        let key = Self::composite_key(country_code, party_id, token_uid, token_type);
+        self.tokens
+            .write()
+            .expect("lock not poisoned")
+            .insert(key, token);
+    }
+
+    /// Retrieve a token by its composite key.
+    #[must_use]
+    pub fn get(
+        &self,
+        country_code: &str,
+        party_id: &str,
+        token_uid: &str,
+        token_type: &OpenEnum<TokenType>,
+    ) -> Option<Token230> {
+        let key = Self::composite_key(country_code, party_id, token_uid, token_type);
+        self.tokens
+            .read()
+            .expect("lock not poisoned")
+            .get(&key)
+            .cloned()
+    }
+
+    /// Apply a JSON merge-patch to an existing token.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError::NotFound`] if no token matches the key.
+    pub fn patch_json(
+        &self,
+        country_code: &str,
+        party_id: &str,
+        token_uid: &str,
+        token_type: &OpenEnum<TokenType>,
+        partial: ocpi_types::serde_json::Value,
+    ) -> Result<(), ServerError> {
+        let key = Self::composite_key(country_code, party_id, token_uid, token_type);
+        let mut map = self.tokens.write().expect("lock not poisoned");
+        let token = map.get(&key).ok_or(ServerError::NotFound)?;
+        let mut base = ocpi_types::serde_json::to_value(token.clone())
+            .map_err(|_| ServerError::NotImplemented("patch serialize"))?;
+        json_merge(&mut base, partial);
+        let updated: Token230 = ocpi_types::serde_json::from_value(base)
+            .map_err(|_| ServerError::NotImplemented("patch deserialize"))?;
+        map.insert(key, updated);
+        Ok(())
+    }
+
+    /// Return a filtered and paginated slice of tokens.
+    ///
+    /// Filters by `last_updated >= date_from` and (if provided)
+    /// `last_updated < date_to`. Results are sorted by `last_updated`.
+    ///
+    /// Returns `(page_items, total_matching_count)`.
+    #[must_use]
+    pub fn list(
+        &self,
+        date_from: DateTime<Utc>,
+        date_to: Option<DateTime<Utc>>,
+        offset: u32,
+        limit: u32,
+    ) -> (Vec<Token230>, u32) {
+        let map = self.tokens.read().expect("lock not poisoned");
+        let mut filtered: Vec<&Token230> = map
+            .values()
+            .filter(|t| t.last_updated >= date_from && date_to.is_none_or(|dt| t.last_updated < dt))
+            .collect();
+        filtered.sort_by_key(|t| t.last_updated);
+        let total = filtered.len() as u32;
+        let page: Vec<Token230> = filtered
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .cloned()
+            .collect();
+        (page, total)
+    }
+
+    /// Perform a real-time authorization lookup by `uid` and `type`.
+    ///
+    /// Searches all stored tokens (regardless of owner party) for a match on
+    /// the type as spelled on the wire. A valid token is `ALLOWED` and keeps
+    /// the given location; an invalid one is `BLOCKED` without it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError::UnknownToken`] (OCPI 2004) if no token with the
+    /// given uid and type is known to this store.
+    pub fn authorize(
+        &self,
+        token_uid: &str,
+        token_type: &OpenEnum<TokenType>,
+        location: Option<LocationReferences>,
+    ) -> Result<AuthorizationInfo230, ServerError> {
+        use ocpi_types::v2_2_1::AllowedType;
+        let wanted = open_token_type_str(token_type);
+        let map = self.tokens.read().expect("lock not poisoned");
+        let token = map
+            .values()
+            .find(|t| t.uid.as_str() == token_uid && open_token_type_str(&t.token_type) == wanted)
+            .cloned()
+            .ok_or(ServerError::UnknownToken)?;
+        let allowed = if token.valid {
+            AllowedType::Allowed
+        } else {
+            AllowedType::Blocked
+        };
+        let location = if matches!(allowed, AllowedType::Allowed) {
+            location
+        } else {
+            None
+        };
+        Ok(AuthorizationInfo230 {
+            allowed,
+            token,
+            location,
+            authorization_reference: None,
+            info: None,
+        })
+    }
+}
+
+impl Default for Tokens230Config {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[allow(async_fn_in_trait)]
+impl Tokens230Handler for Tokens230Config {
+    async fn get_tokens(
+        &self,
+        date_from: DateTime<Utc>,
+        date_to: Option<DateTime<Utc>>,
+        offset: u32,
+        limit: u32,
+    ) -> Result<(Vec<Token230>, u32), ServerError> {
+        Ok(self.list(date_from, date_to, offset, limit))
+    }
+
+    async fn get_token(
+        &self,
+        country_code: &str,
+        party_id: &str,
+        token_uid: &str,
+        token_type: &OpenEnum<TokenType>,
+    ) -> Result<Token230, ServerError> {
+        self.get(country_code, party_id, token_uid, token_type)
+            .ok_or(ServerError::NotFound)
+    }
+
+    async fn put_token(
+        &self,
+        country_code: &str,
+        party_id: &str,
+        token_uid: &str,
+        token_type: &OpenEnum<TokenType>,
+        token: Token230,
+    ) -> Result<(), ServerError> {
+        self.put(country_code, party_id, token_uid, token_type, token);
+        Ok(())
+    }
+
+    async fn patch_token(
+        &self,
+        country_code: &str,
+        party_id: &str,
+        token_uid: &str,
+        token_type: &OpenEnum<TokenType>,
+        partial: ocpi_types::serde_json::Value,
+    ) -> Result<(), ServerError> {
+        self.patch_json(country_code, party_id, token_uid, token_type, partial)
+    }
+
+    async fn authorize(
+        &self,
+        token_uid: &str,
+        token_type: &OpenEnum<TokenType>,
+        location: Option<LocationReferences>,
+    ) -> Result<AuthorizationInfo230, ServerError> {
+        self.authorize(token_uid, token_type, location)
+    }
+}
+
 // ── CommandsHandler ───────────────────────────────────────────────────────────
 
 /// Handles the OCPI Commands module endpoints.
@@ -7075,9 +7420,14 @@ pub mod http {
         Credentials2111Config, Credentials230Config, CredentialsConfig, HubClientInfoConfig,
         Locations2111Config, Locations22Config, Locations230Config, LocationsConfig,
         Payments230Config, ServerError, Sessions2111Config, Sessions230Config, SessionsConfig,
-        Tariffs2111Config, Tariffs230Config, TariffsConfig, Tokens2111Config, TokensConfig,
-        VersionsConfig,
+        Tariffs2111Config, Tariffs230Config, TariffsConfig, Tokens2111Config, Tokens230Config,
+        TokensConfig, VersionsConfig,
     };
+    // The OCPI 2.3.0 Tokens objects served by `tokens_2_3_0_router` — the 2.2.1
+    // shape with an open `TokenType`.
+    use crate::open_token_type_str;
+    use ocpi_types::v2_3_0::{AuthorizationInfo as AuthorizationInfo230, Token as Token230};
+    use ocpi_types::OpenEnum;
     // The flat OCPI 2.1.1 credentials object served by `credentials_2_1_1_router`.
     use ocpi_types::v2_1_1::Credentials as Credentials2111;
     // The OCPI 2.1.1 `Tariff` served by `tariffs_2_1_1_router`.
@@ -9441,6 +9791,387 @@ pub mod http {
                 )),
             )
                 .into_response(),
+        }
+    }
+
+    // ── Tokens (OCPI 2.3.0) ─────────────────────────────────────────────────────
+
+    /// Build an axum router for the **OCPI 2.3.0** Tokens module.
+    ///
+    /// Exposes the same routes as [`tokens_router`]:
+    /// - `GET  /tokens` — paginated list (sender interface, eMSP)
+    /// - `GET  /tokens/{country_code}/{party_id}/{token_uid}?type=` — single token
+    /// - `PUT  /tokens/{country_code}/{party_id}/{token_uid}?type=` — upsert
+    /// - `PATCH /tokens/{country_code}/{party_id}/{token_uid}?type=` — merge-patch
+    /// - `POST /tokens/{token_uid}/authorize?type=` — real-time authorization
+    ///
+    /// The payload is the 2.3.0 [`Token230`], and `?type=` is an open
+    /// `TokenType` (#276): a value the spec does not list selects the token
+    /// stored under it. `type` defaults to `RFID` when omitted. An unknown token
+    /// answers HTTP 404 with OCPI status 2004.
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    ///
+    /// Spec: `specs/ocpi/2.3.0/mod_tokens.asciidoc`.
+    pub fn tokens_2_3_0_router(config: Arc<Tokens230Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/tokens", get(tokens_230_list))
+                .route(
+                    "/tokens/{country_code}/{party_id}/{token_uid}",
+                    get(tokens_230_get)
+                        .put(tokens_230_put)
+                        .patch(tokens_230_patch),
+                )
+                .route("/tokens/{token_uid}/authorize", post(tokens_230_authorize))
+                .with_state(config),
+            auth,
+        )
+    }
+
+    #[derive(ocpi_types::serde::Deserialize)]
+    #[serde(crate = "ocpi_types::serde")]
+    struct TypeQuery230 {
+        #[serde(rename = "type", default = "default_token_type_230")]
+        token_type: OpenEnum<TokenType>,
+    }
+
+    fn default_token_type_230() -> OpenEnum<TokenType> {
+        OpenEnum::Known(TokenType::Rfid)
+    }
+
+    fn unknown_token_230<T: ocpi_types::serde::Serialize>(
+        token_uid: &str,
+        token_type: &OpenEnum<TokenType>,
+    ) -> Response {
+        (
+            StatusCode::NOT_FOUND,
+            Json(OcpiResponse::<T>::error(
+                OcpiStatusCode::UnknownToken,
+                format!(
+                    "token {token_uid}?type={} not found",
+                    open_token_type_str(token_type)
+                ),
+            )),
+        )
+            .into_response()
+    }
+
+    async fn tokens_230_list(
+        State(cfg): State<Arc<Tokens230Config>>,
+        Query(params): Query<PaginatedParams>,
+    ) -> Response {
+        use ocpi_types::chrono::TimeZone as _;
+        let date_from = params.date_from.unwrap_or_else(|| {
+            ocpi_types::Utc
+                .with_ymd_and_hms(1970, 1, 1, 0, 0, 0)
+                .single()
+                .expect("epoch is valid")
+        });
+        let offset = params.offset.unwrap_or(0);
+        let limit = params.limit.unwrap_or(DEFAULT_LIMIT);
+
+        let (items, total) = cfg.list(date_from, params.date_to, offset, limit);
+        let page = OcpiPaged::new(items, offset, limit, total);
+        let next_offset = page.next_offset();
+        let body = page.into_response();
+
+        let mut response = Json(body).into_response();
+        let hdrs = response.headers_mut();
+        if let Ok(v) = total.to_string().parse() {
+            hdrs.insert("x-total-count", v);
+        }
+        if let Ok(v) = limit.to_string().parse() {
+            hdrs.insert("x-limit", v);
+        }
+        if let Some(next_off) = next_offset {
+            let link = format!("</tokens?offset={next_off}&limit={limit}>; rel=\"next\"");
+            if let Ok(v) = link.parse() {
+                hdrs.insert("link", v);
+            }
+        }
+
+        response
+    }
+
+    async fn tokens_230_get(
+        State(cfg): State<Arc<Tokens230Config>>,
+        Path((country_code, party_id, token_uid)): Path<(String, String, String)>,
+        Query(q): Query<TypeQuery230>,
+    ) -> Response {
+        match cfg.get(&country_code, &party_id, &token_uid, &q.token_type) {
+            Some(token) => Json(OcpiResponse::success(token)).into_response(),
+            None => unknown_token_230::<Token230>(&token_uid, &q.token_type),
+        }
+    }
+
+    async fn tokens_230_put(
+        State(cfg): State<Arc<Tokens230Config>>,
+        Path((country_code, party_id, token_uid)): Path<(String, String, String)>,
+        Query(q): Query<TypeQuery230>,
+        Json(token): Json<Token230>,
+    ) -> Response {
+        cfg.put(&country_code, &party_id, &token_uid, &q.token_type, token);
+        Json(OcpiResponse::<Token230>::success_empty()).into_response()
+    }
+
+    async fn tokens_230_patch(
+        State(cfg): State<Arc<Tokens230Config>>,
+        Path((country_code, party_id, token_uid)): Path<(String, String, String)>,
+        Query(q): Query<TypeQuery230>,
+        Json(partial): Json<ocpi_types::serde_json::Value>,
+    ) -> Response {
+        match cfg.patch_json(&country_code, &party_id, &token_uid, &q.token_type, partial) {
+            Ok(()) => Json(OcpiResponse::<Token230>::success_empty()).into_response(),
+            Err(ServerError::NotFound) => unknown_token_230::<Token230>(&token_uid, &q.token_type),
+            Err(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(OcpiResponse::<Token230>::error(
+                    OcpiStatusCode::ServerError,
+                    "internal error",
+                )),
+            )
+                .into_response(),
+        }
+    }
+
+    async fn tokens_230_authorize(
+        State(cfg): State<Arc<Tokens230Config>>,
+        Path(token_uid): Path<String>,
+        Query(q): Query<TypeQuery230>,
+        body: Option<Json<LocationReferences>>,
+    ) -> Response {
+        let location = body.map(|Json(loc)| loc);
+        match cfg.authorize(&token_uid, &q.token_type, location) {
+            Ok(auth_info) => Json(OcpiResponse::success(auth_info)).into_response(),
+            Err(ServerError::UnknownToken) => {
+                unknown_token_230::<AuthorizationInfo230>(&token_uid, &q.token_type)
+            }
+            Err(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(OcpiResponse::<AuthorizationInfo230>::error(
+                    OcpiStatusCode::ServerError,
+                    "internal error",
+                )),
+            )
+                .into_response(),
+        }
+    }
+
+    #[cfg(test)]
+    mod tokens_2_3_0_tests {
+        use super::*;
+        use axum::body::Body;
+        use axum::http::{Method, Request};
+        use ocpi_types::serde_json::{json, Value};
+        use tower::ServiceExt as _;
+
+        /// The spec's RFID Token example, with `uid` and `type` given.
+        fn token(uid: &str, token_type: &str) -> Value {
+            json!({
+                "country_code": "DE",
+                "party_id": "TNM",
+                "uid": uid,
+                "type": token_type,
+                "contract_id": "DE8ACC12E46L89",
+                "issuer": "TheNewMotion",
+                "valid": true,
+                "whitelist": "ALLOWED",
+                "last_updated": "2018-12-10T17:16:15Z"
+            })
+        }
+
+        fn router() -> Router {
+            tokens_2_3_0_router(Arc::new(Tokens230Config::new()), Auth::disabled())
+        }
+
+        async fn call(
+            router: &Router,
+            method: Method,
+            uri: &str,
+            body: Option<Value>,
+        ) -> (u16, Value) {
+            let mut request = Request::builder().method(method).uri(uri);
+            let body = match body {
+                Some(json) => {
+                    request = request.header("content-type", "application/json");
+                    Body::from(json.to_string())
+                }
+                None => Body::empty(),
+            };
+            let response = router
+                .clone()
+                .oneshot(request.body(body).unwrap())
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (
+                status,
+                ocpi_types::serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            )
+        }
+
+        #[tokio::test]
+        async fn a_token_of_an_unlisted_type_is_stored_served_and_authorized() {
+            let router = router();
+            let uri = "/tokens/DE/TNM/0123456789?type=ACME_WEARABLE";
+            let sent = token("0123456789", "ACME_WEARABLE");
+
+            let (status, body) = call(&router, Method::PUT, uri, Some(sent.clone())).await;
+            assert_eq!((status, body["status_code"].as_u64()), (200, Some(1000)));
+
+            let (status, body) = call(&router, Method::GET, uri, None).await;
+            assert_eq!(status, 200);
+            assert_eq!(body["data"], sent);
+
+            // The type is part of the key: the same uid as RFID is another token.
+            let (status, body) = call(
+                &router,
+                Method::GET,
+                "/tokens/DE/TNM/0123456789?type=RFID",
+                None,
+            )
+            .await;
+            assert_eq!((status, body["status_code"].as_u64()), (404, Some(2004)));
+
+            let (status, body) = call(
+                &router,
+                Method::POST,
+                "/tokens/0123456789/authorize?type=ACME_WEARABLE",
+                None,
+            )
+            .await;
+            assert_eq!(status, 200);
+            assert_eq!(body["data"]["allowed"], "ALLOWED");
+            assert_eq!(body["data"]["token"]["type"], "ACME_WEARABLE");
+
+            let (status, body) = call(&router, Method::GET, "/tokens", None).await;
+            assert_eq!(status, 200);
+            assert_eq!(body["data"][0]["type"], "ACME_WEARABLE");
+        }
+
+        #[tokio::test]
+        async fn patch_then_authorize_blocks_an_invalidated_token() {
+            let router = router();
+            let uri = "/tokens/DE/TNM/0123456789?type=ACME_WEARABLE";
+            call(
+                &router,
+                Method::PUT,
+                uri,
+                Some(token("0123456789", "ACME_WEARABLE")),
+            )
+            .await;
+
+            let (status, _) =
+                call(&router, Method::PATCH, uri, Some(json!({ "valid": false }))).await;
+            assert_eq!(status, 200);
+
+            let (_, body) = call(
+                &router,
+                Method::POST,
+                "/tokens/0123456789/authorize?type=ACME_WEARABLE",
+                Some(json!({ "location_id": "LOC1" })),
+            )
+            .await;
+            assert_eq!(body["data"]["allowed"], "BLOCKED");
+            assert!(body["data"].get("location").is_none());
+        }
+
+        #[tokio::test]
+        async fn the_type_defaults_to_rfid() {
+            let router = router();
+            call(
+                &router,
+                Method::PUT,
+                "/tokens/DE/TNM/0123456789",
+                Some(token("0123456789", "RFID")),
+            )
+            .await;
+            let (status, body) = call(
+                &router,
+                Method::GET,
+                "/tokens/DE/TNM/0123456789?type=RFID",
+                None,
+            )
+            .await;
+            assert_eq!(status, 200);
+            assert_eq!(body["data"]["type"], "RFID");
+
+            let (_, body) = call(&router, Method::POST, "/tokens/0123456789/authorize", None).await;
+            assert_eq!(body["data"]["allowed"], "ALLOWED");
+        }
+
+        #[tokio::test]
+        async fn unknown_tokens_answer_404_with_2004() {
+            let router = router();
+            for (method, uri, body) in [
+                (Method::GET, "/tokens/DE/TNM/NOPE?type=ACME_WEARABLE", None),
+                (
+                    Method::PATCH,
+                    "/tokens/DE/TNM/NOPE?type=ACME_WEARABLE",
+                    Some(json!({ "valid": false })),
+                ),
+                (
+                    Method::POST,
+                    "/tokens/NOPE/authorize?type=ACME_WEARABLE",
+                    None,
+                ),
+            ] {
+                let (status, body) = call(&router, method.clone(), uri, body).await;
+                assert_eq!(
+                    (status, body["status_code"].as_u64()),
+                    (404, Some(2004)),
+                    "{method} {uri}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_slash_in_the_type_does_not_alias_another_token() {
+            let cfg = Tokens230Config::new();
+            let first: Token230 = ocpi_types::serde_json::from_value(token("A", "B/C")).unwrap();
+            cfg.put("DE", "TNM", "A", &first.token_type.clone(), first.clone());
+            let second: Token230 = ocpi_types::serde_json::from_value(token("A/B", "C")).unwrap();
+            cfg.put(
+                "DE",
+                "TNM",
+                "A/B",
+                &second.token_type.clone(),
+                second.clone(),
+            );
+
+            assert_eq!(cfg.get("DE", "TNM", "A", &first.token_type), Some(first));
+            assert_eq!(
+                cfg.get("DE", "TNM", "A/B", &second.token_type),
+                Some(second)
+            );
+        }
+
+        #[tokio::test]
+        async fn an_empty_type_is_refused_and_nothing_is_stored() {
+            let cfg = Arc::new(Tokens230Config::new());
+            let router = tokens_2_3_0_router(Arc::clone(&cfg), Auth::disabled());
+            let (status, _) = call(
+                &router,
+                Method::PUT,
+                "/tokens/DE/TNM/0123456789?type=",
+                Some(token("0123456789", "RFID")),
+            )
+            .await;
+            assert_eq!(status, 400);
+            assert_eq!(
+                cfg.list(
+                    ocpi_types::DateTime::<ocpi_types::Utc>::MIN_UTC,
+                    None,
+                    0,
+                    10
+                )
+                .1,
+                0
+            );
         }
     }
 
