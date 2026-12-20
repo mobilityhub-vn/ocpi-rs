@@ -16,6 +16,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `token_type: OpenEnum<TokenType>`; the 2.3.0 `Session`, `Cdr` (`cdr_token`) and `Location`
   (`publish_allowed_to`) use them. A 2.3.0 Session, CDR or Location whose token has a type the
   spec does not list used to fail as a whole. Convert the 2.2.1 types with `From`. Breaking.
+- **`v2_3_0::Token` and `v2_3_0::AuthorizationInfo` are their own types**, with an open token
+  `type`; they were re-exports of the 2.2.1 types. Convert with `From`. Breaking.
 
 ### Fixed
 
