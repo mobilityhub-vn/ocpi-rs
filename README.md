@@ -135,9 +135,9 @@ Legend: ☐ planned · ◑ in progress · ☑ done
 - The server's `rel="next"` links are relative (`<?offset=50&limit=50>`); a client has to resolve
   them against the page URL (RFC 3986), as this one does.
 - Unknown JSON fields are ignored, not preserved: relaying an object drops a partner's extensions (#271).
-- In 2.3.0, `CommandType` stays closed, and so does `TokenType` in `StartSession` and `ReserveNow`
-  (#276). `Image::category` is a plain string in every version, so an image category is not checked
-  at all.
+- In 2.3.0, `CommandType` stays closed, and `v2_3_0::StartSession` / `v2_3_0::ReserveNow`, which
+  accept any token type, have no 2.3.0 Commands transport yet (#276). `Image::category` is a plain
+  string in every version, so an image category is not checked at all.
 - Timestamps use `chrono`, which is marked unmaintained (RUSTSEC-2026-0543). It is part of the public
   API, so replacing it will be a breaking release.
 
