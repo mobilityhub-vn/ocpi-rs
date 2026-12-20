@@ -1,32 +1,14 @@
 //! M8 OCPI **2.3.0** Tokens — *wire-identical module reuse*, verified at the
 //! transport layer (issue #205, the 2.3.0 reuse-column close-out).
 //!
-//! Tokens is one of the **five** OCPI modules with **no** 2.3.0-vs-2.2.1 wire
-//! delta (`specs/ocpi/2.3.0/changelog.asciidoc` — the entire 2.3.0-over-2.2.1
-//! delta surface is Payments, the Locations Parking/15118/`accepted_emsps`
-//! additions, the North-American tax rework on Tariffs/CDRs/Sessions, the
-//! Credentials `hub_party_id`, and the "make OCPI extensible" serde policy).
-//! Everything else — **Versions, Tokens, Commands, ChargingProfiles,
-//! HubClientInfo** — is a genuine re-export of its 2.2.1 type, so
-//! `ocpi_types::v2_3_0::Token` *is* `ocpi_types::v2_2_1::Token` (a compile-time
-//! identity, ratified by the `reuse_types_stay_aliases_of_2_2_1` assertions in
-//! `crates/ocpi-types/src/v2_3_0/mod.rs`).
-//!
-//! The design decision #205 ratifies — the direct M8 mirror of the 2.2-column
-//! close-out (#171 / `m7_tariffs_reuse_2_2.rs`) — is therefore that **no
-//! `_2_3_0` client/server methods are minted for the wire-identical modules**:
-//! aliasing identical-typed calls would only imply a difference that does not
-//! exist. A 2.3.0 party drives Tokens with the *existing* unqualified 2.2.1
-//! surface (`OcpiClient::{get_tokens,put_token,authorize_token}` +
-//! [`tokens_router`]).
-//!
-//! The type-level round-trips in `v2_3_0/mod.rs` prove reuse at the **type**
-//! layer (a `v2_3_0::Token` serializes byte-for-byte like the 2.2.1 one). This
-//! test proves the same claim one layer down — at the **transport** layer — for
-//! Tokens: a `v2_3_0::Token` rides the existing 2.2.1 client + server end-to-end
-//! (`PUT` → paginated `GET` list → real-time `authorize`) and round-trips
-//! byte-for-byte. That is what makes the README matrix 2.3.0/Tokens cell honest
-//! as ☑: reuse is *exercised*, not merely asserted.
+//! The 2.3.0 Tokens module is the 2.2.1 one except that `TokenType` is an
+//! `OpenEnum` (#276), so `ocpi_types::v2_3_0::Token` is its own type. For a
+//! token with a *listed* type the two are byte-for-byte the same on the wire,
+//! so a 2.3.0 party can drive Tokens with the unqualified 2.2.1 surface
+//! (`OcpiClient::{get_tokens,put_token,authorize_token}` + [`tokens_router`]).
+//! This test exercises that path end-to-end (`PUT` → paginated `GET` list →
+//! real-time `authorize`). A token with an unlisted type needs the 2.3.0
+//! Tokens transport, which follows in its own slice of #276.
 //!
 //! Spec: OCPI 2.3.0 — *Tokens* module (wire-identical to
 //! `specs/ocpi/2.2.1/mod_tokens.asciidoc`): Receiver `PUT` at
@@ -37,10 +19,11 @@ use std::sync::Arc;
 
 use ocpi_client::OcpiClient;
 use ocpi_server::{http::tokens_router, TokensConfig};
-// The 2.3.0 alias — `v2_3_0::Token` is the very same type as `v2_2_1::Token`, so
-// the values it produces feed the unqualified 2.2.1 client/server surface
-// directly. Importing it *through `v2_3_0`* is the point: this is a 2.3.0 party.
-use ocpi_types::v2_3_0::{Token, TokenType};
+// `v2_3_0::Token` is its own type since `TokenType` became an OpenEnum in 2.3.0
+// (#276). Until the 2.3.0 Tokens transport lands, a 2.3.0 party whose tokens use
+// a listed type still drives the 2.2.1 surface with the 2.2.1 `Token`, which is
+// what this test exercises.
+use ocpi_types::v2_2_1::{Token, TokenType};
 // `AllowedType` (the authorize verdict) has no `v2_3_0` re-export of its own; it
 // is the shared 2.2.1 enum, imported here to read the reuse result — importing
 // it from `v2_2_1` is itself evidence the authorize surface is unforked.
@@ -196,24 +179,18 @@ async fn m8_tokens_2_3_0_reuse_put_list_authorize_round_trip() {
     assert!(matches!(blocked.allowed, AllowedType::Blocked));
 }
 
-/// A 2.3.0 party's serialized `Token` is byte-for-byte a 2.2.1 `Token` — the
-/// concrete evidence the module carries no wire delta and so is reused rather
-/// than forked. (The compile-time identity is asserted in
-/// `crates/ocpi-types/src/v2_3_0/mod.rs`; this checks the *wire* agrees.)
+/// For a listed token type, a 2.3.0 `Token` is byte-for-byte a 2.2.1 `Token`,
+/// which is why the 2.2.1 transport still serves it. (`v2_3_0::Token` differs
+/// only in accepting types the spec does not list, #276.)
 #[test]
 fn token_2_3_0_wire_is_identical_to_2_2_1() {
     let ts = Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).single().unwrap();
-    let via_2_3_0: ocpi_types::v2_3_0::Token = make_token("12345678905880", ts, true);
-    let via_2_2_1: ocpi_types::v2_2_1::Token = serde_json::from_value(token_json())
-        .map(|mut t: ocpi_types::v2_2_1::Token| {
-            t.uid = "12345678905880".try_into().unwrap();
-            t.last_updated = ts;
-            t
-        })
-        .unwrap();
+    let via_2_2_1: ocpi_types::v2_2_1::Token = make_token("12345678905880", ts, true);
+    let via_2_3_0: ocpi_types::v2_3_0::Token =
+        serde_json::from_value(serde_json::to_value(&via_2_2_1).unwrap()).unwrap();
 
-    // Same type, same value.
-    assert_eq!(via_2_3_0, via_2_2_1);
+    // The same value, once converted.
+    assert_eq!(via_2_3_0, via_2_2_1.clone().into());
     // Same bytes on the wire — no field added, dropped, or renamed for 2.3.0.
     assert_eq!(
         serde_json::to_value(&via_2_3_0).unwrap(),

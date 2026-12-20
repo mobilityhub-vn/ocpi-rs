@@ -17,14 +17,17 @@
 //!   connector is not lost
 //! - `v2_3_0::CdrToken` (`type`), in the 2.3.0 Session and CDR
 //! - `v2_3_0::PublishTokenType` (`type`), in a Location's `publish_allowed_to`
+//! - `v2_3_0::Token` (`type`), and the `v2_3_0::AuthorizationInfo` embedding it
 //!
 //! The 2.1.1, 2.2 and 2.2.1 types stay closed: those versions do not allow
 //! other values, so an unknown one is an error there.
 //!
-//! `CommandType`, and `TokenType` in the Tokens and Commands modules (`Token`,
-//! `AuthorizationInfo`, `StartSession`, `ReserveNow`), are still closed in this
-//! crate, because 2.3.0 shares those types with 2.2.1 (#276). `ImageCategory`
-//! is not checked in any version: `Image::category` is a plain string.
+//! `CommandType`, and `TokenType` in the Commands objects (`StartSession`,
+//! `ReserveNow`), are still closed in this crate, because 2.3.0 shares those
+//! types with 2.2.1 (#276). The 2.3.0 Tokens module still rides the 2.2.1
+//! transport, so a `v2_3_0::Token` with an unlisted type cannot be sent or
+//! served yet. `ImageCategory` is not checked in any version: `Image::category`
+//! is a plain string.
 
 use serde::de::value::{Error as ValueError, StrDeserializer};
 use serde::de::{self, DeserializeOwned};
