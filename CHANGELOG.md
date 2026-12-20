@@ -14,6 +14,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `OcpiClient::{get_tokens_2_3_0, put_token_2_3_0, patch_token_2_3_0, authorize_token_2_3_0}`: the
   client side, carrying `v2_3_0::Token`. They take the token type as `&OpenEnum<TokenType>`, so a
   token of a type the spec does not list can be pushed, listed and authorized (#276).
+- `commands_2_3_0_router`, `Commands230Config` and `Commands230Handler`: the OCPI 2.3.0 Commands
+  module on the server. `START_SESSION` and `RESERVE_NOW` carry the 2.3.0 Token. `CommandType` is an
+  OpenEnum in 2.3.0, so a command the spec does not list goes to `handle_other_command`, and the
+  placeholder answers `NOT_SUPPORTED`. A body that is not the listed command's object gets HTTP 400
+  with OCPI status 2001 (#276).
 
 ### Changed
 
