@@ -9,8 +9,9 @@
 //! to [`crate::v2_2_1::Session`]: `total_cost` carries the reworked
 //! [`Price`](super::Price).
 //!
-//! Every other field is wire-identical to 2.2.1, so the sub-types
-//! ([`CdrToken`](crate::v2_2_1::CdrToken), [`AuthMethod`](crate::v2_2_1::AuthMethod),
+//! The `cdr_token` is the 2.3.0 [`CdrToken`](super::CdrToken), whose `type` is
+//! an open `TokenType` (#276). Every other field is wire-identical to 2.2.1, so
+//! the sub-types ([`AuthMethod`](crate::v2_2_1::AuthMethod),
 //! [`ChargingPeriod`](crate::v2_2_1::ChargingPeriod) — which carries no cost, only
 //! metered dimensions — and [`SessionStatus`](crate::v2_2_1::SessionStatus)) stay
 //! plain re-uses of the 2.2.1 types.
@@ -28,9 +29,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::common::{CiString2, CiString3, CiString36};
-use crate::v2_2_1::{AuthMethod, CdrToken, ChargingPeriod, SessionStatus};
+use crate::v2_2_1::{AuthMethod, ChargingPeriod, SessionStatus};
 
-use super::Price;
+use super::{CdrToken, Price};
 
 /// A charging session object owned by the CPO (OCPI **2.3.0**).
 ///

@@ -183,3 +183,50 @@ fn an_empty_or_non_string_value_is_still_an_error() {
         );
     }
 }
+
+#[test]
+fn a_2_3_0_session_cdr_and_location_keep_a_token_type_they_do_not_know() {
+    const SESSION: &str = include_str!("../../../conformance/2.3.0/sessions/na_taxed.json");
+
+    let mut session: Value = serde_json::from_str(SESSION).unwrap();
+    session["cdr_token"]["type"] = json!("ACME_WEARABLE");
+    let decoded: v2_3_0::Session = serde_json::from_value(session.clone()).unwrap();
+    assert_eq!(decoded.cdr_token.token_type.other(), Some("ACME_WEARABLE"));
+    assert_eq!(
+        serde_json::to_value(&decoded).unwrap()["cdr_token"],
+        session["cdr_token"]
+    );
+    assert!(serde_json::from_value::<v2_2_1::CdrToken>(session["cdr_token"].clone()).is_err());
+
+    let mut cdr: Value = serde_json::from_str(CDR).unwrap();
+    cdr["cdr_token"]["type"] = json!("ACME_WEARABLE");
+    let decoded: v2_3_0::Cdr = serde_json::from_value(cdr.clone()).unwrap();
+    assert_eq!(decoded.cdr_token.token_type.other(), Some("ACME_WEARABLE"));
+    assert_eq!(
+        serde_json::to_value(&decoded).unwrap()["cdr_token"],
+        cdr["cdr_token"]
+    );
+
+    let mut location: Value = serde_json::from_str(LOCATION).unwrap();
+    location["publish"] = json!(false);
+    location["publish_allowed_to"] = json!([
+        { "uid": "0123456789", "type": "ACME_WEARABLE" },
+        { "uid": "9876543210", "type": "RFID" }
+    ]);
+    let decoded: v2_3_0::Location = serde_json::from_value(location.clone()).unwrap();
+    let allowed = &decoded.publish_allowed_to;
+    assert_eq!(
+        allowed[0].token_type.as_ref().and_then(OpenEnum::other),
+        Some("ACME_WEARABLE")
+    );
+    assert_eq!(
+        allowed[1].token_type,
+        Some(OpenEnum::Known(TokenType::Rfid))
+    );
+    assert_eq!(
+        serde_json::to_value(&decoded).unwrap()["publish_allowed_to"],
+        location["publish_allowed_to"]
+    );
+    let error = serde_json::from_value::<v2_2_1::Location>(location).unwrap_err();
+    assert!(error.to_string().contains("ACME_WEARABLE"), "{error}");
+}

@@ -72,6 +72,10 @@
 //!   so their cost fields carry the reworked [`Price`] (`before_taxes` + itemised
 //!   [`TaxAmount`]) instead of the VAT-only 2.2.1 `Price`; the [`Cdr`] embeds the
 //!   2.3.0 [`Tariff`] in its `tariffs` list.
+//! - **TokenType** — an `OpenEnum` in 2.3.0 (#276): the `tokens` submodule forks
+//!   [`CdrToken`] (in [`Session`] and [`Cdr`]) and [`PublishTokenType`] (in
+//!   [`Location`]). `Token`, `AuthorizationInfo` and the Commands objects still
+//!   re-export the 2.2.1 types, so their `TokenType` stays closed for now.
 //!
 //! Every forked object has its 2.3.0 transport: the `…_2_3_0` client methods
 //! and server routers. Modules without a 2.3.0 delta (Tokens, Commands,
@@ -139,12 +143,18 @@ pub use tariffs::{PriceLimit, Tariff, TaxIncluded};
 // `Cdr` and `Session` fork so their cost fields carry the reworked `Price`
 // (`before_taxes` + itemised `taxes`) instead of the VAT-only 2.2.1 `Price`. The
 // `Cdr` also embeds the 2.3.0 `Tariff` (with its `tax_included` flag) in its
-// `tariffs` list. All other sub-objects (`CdrToken`, `CdrLocation`,
+// `tariffs` list. All other sub-objects (`CdrLocation`,
 // `ChargingPeriod`, `SignedData`, `SessionStatus`) stay wire-identical re-exports.
 mod cdrs;
 pub use cdrs::{Cdr, CdrLocation};
 mod sessions;
 pub use sessions::Session;
+
+// `TokenType` is an `OpenEnum` in 2.3.0 (#276), so every 2.3.0 object whose
+// `type` is a `TokenType` forks: `CdrToken` (in `Session` and `Cdr`) and
+// `PublishTokenType` (in `Location`).
+mod tokens;
+pub use tokens::{CdrToken, PublishTokenType};
 
 // ── Functional + configuration module types ───────────────────────────────────
 //
@@ -155,17 +165,16 @@ pub use sessions::Session;
 // below; every still-wire-identical 2.2.1 type remains reachable here unchanged.
 pub use crate::v2_2_1::{
     AuthMethod, AuthorizationInfo, CancelReservation, Capability, CdrDimension, CdrDimensionType,
-    CdrToken, ChargingPeriod, ChargingPreferences, ChargingPreferencesResponse, ChargingProfile,
+    ChargingPeriod, ChargingPreferences, ChargingPreferencesResponse, ChargingProfile,
     ChargingProfilePeriod, ChargingProfileResponse, ChargingProfileResponseType,
     ChargingProfileResult, ChargingProfileResultType, ChargingRateUnit, ClearProfileResult,
     ClientInfo, CommandResponse, CommandResponseType, CommandResult, CommandResultType,
     CommandType, ConnectionStatus, ConnectorFormat, ConnectorType, DayOfWeek, EnergyContract,
     ExceptionalPeriod, Facility, Hours, ImageCategory, LocationReferences, ParkingRestriction,
-    ParkingType, PowerType, PriceComponent, ProfileType, PublishTokenType, RegularHours,
-    ReservationRestrictionType, ReserveNow, SessionStatus, SetChargingProfile, SignedData,
-    SignedValue, StartSession, Status, StatusSchedule, StopSession, TariffDimensionType,
-    TariffElement, TariffRestrictions, TariffType, Token, TokenType, UnlockConnector,
-    WhitelistType,
+    ParkingType, PowerType, PriceComponent, ProfileType, RegularHours, ReservationRestrictionType,
+    ReserveNow, SessionStatus, SetChargingProfile, SignedData, SignedValue, StartSession, Status,
+    StatusSchedule, StopSession, TariffDimensionType, TariffElement, TariffRestrictions,
+    TariffType, Token, TokenType, UnlockConnector, WhitelistType,
 };
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
