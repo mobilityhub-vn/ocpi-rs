@@ -24,8 +24,8 @@
 //!
 //! `CommandType`, and `TokenType` in the Commands objects (`StartSession`,
 //! `ReserveNow`), are still closed in this crate, because 2.3.0 shares those
-//! types with 2.2.1 (#276). The server's `tokens_2_3_0_router` serves a
-//! `v2_3_0::Token` of any type; the client has no 2.3.0 Tokens methods yet.
+//! types with 2.2.1 (#276). A `v2_3_0::Token` of any type is carried by the
+//! client's `…_token…_2_3_0` methods and the server's `tokens_2_3_0_router`.
 //! `ImageCategory` is not checked in any version: `Image::category` is a plain
 //! string.
 

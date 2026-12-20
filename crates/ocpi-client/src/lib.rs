@@ -103,10 +103,25 @@ use ocpi_types::v2_3_0::{Connector as Connector230, Evse as Evse230, Location as
 // `Credentials` imported above. Carried by the `_2_3_0` registration methods so
 // a Hub's `hub_party_id` survives the Token A→B→C exchange.
 use ocpi_types::v2_3_0::Credentials as Credentials230;
+// The OCPI 2.3.0 Token and AuthorizationInfo (#276): `TokenType` is an OpenEnum
+// in 2.3.0, so a token may carry a type the spec does not list. Aliased to keep
+// them distinct from the 2.2.1 `Token` / `AuthorizationInfo` imported above.
+// Carried by the `*_token*_2_3_0` methods.
+use ocpi_types::v2_3_0::{AuthorizationInfo as AuthorizationInfo230, Token as Token230};
+use ocpi_types::OpenEnum;
 use url::Url;
 
 fn token_type_str(t: TokenType) -> &'static str {
     t.as_str()
+}
+
+/// The OCPI **2.3.0** `?type=` query value: a listed [`TokenType`] as the spec
+/// spells it, or a partner's own value verbatim.
+fn open_token_type_str(t: &OpenEnum<TokenType>) -> &str {
+    match t {
+        OpenEnum::Known(known) => known.as_str(),
+        OpenEnum::Other(text) => text,
+    }
 }
 
 /// The OCPI **2.1.1** [`TokenType2111`] `?type=` query value. 2.1.1 defines only
@@ -4081,6 +4096,183 @@ impl OcpiClient {
             return Err(ClientError::NotFound);
         }
         acknowledged(response.error_for_status()?).await
+    }
+
+    // ── Tokens (2.3.0) ────────────────────────────────────────────────────────
+
+    /// Fetch a paginated list of **OCPI 2.3.0** Tokens from an eMSP's Sender
+    /// interface (`GET {url}`).
+    ///
+    /// Mirrors [`OcpiClient::get_tokens`] but deserializes the *2.3.0* wire shape
+    /// ([`ocpi_types::v2_3_0::Token`]), whose `type` is an OpenEnum: a token of a
+    /// type the spec does not list is kept, where the 2.2.1 method would fail the
+    /// whole page.
+    ///
+    /// `params` carries `date_from`, `date_to`, `offset`, and `limit`. Use
+    /// [`PaginationMeta::next_url`] to retrieve subsequent pages.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClientError`] if the request fails, the URL is invalid, or the
+    /// envelope carries no data.
+    ///
+    /// See `specs/ocpi/2.3.0/mod_tokens.asciidoc` — Sender Interface, GET.
+    pub async fn get_tokens_2_3_0(
+        &self,
+        url: &str,
+        params: PaginatedParams,
+    ) -> Result<(Vec<Token230>, PaginationMeta), ClientError> {
+        let mut parsed = url::Url::parse(url)?;
+        if let Some(date_from) = params.date_from {
+            parsed
+                .query_pairs_mut()
+                .append_pair("date_from", &date_from.to_rfc3339());
+        }
+        if let Some(date_to) = params.date_to {
+            parsed
+                .query_pairs_mut()
+                .append_pair("date_to", &date_to.to_rfc3339());
+        }
+        if let Some(offset) = params.offset {
+            parsed
+                .query_pairs_mut()
+                .append_pair("offset", &offset.to_string());
+        }
+        if let Some(limit) = params.limit {
+            parsed
+                .query_pairs_mut()
+                .append_pair("limit", &limit.to_string());
+        }
+        let response = self
+            .http
+            .get(parsed)
+            .header("Authorization", self.auth_header_value())
+            .ocpi_routing(&self.routing)
+            .send()
+            .await?
+            .error_for_status()?;
+        let meta = page_meta(&response, DEFAULT_PAGE_LIMIT);
+        let envelope: OcpiResponse<Vec<Token230>> = read_envelope(response).await?;
+        let tokens = envelope.data.ok_or(ClientError::EmptyData)?;
+        Ok((tokens, meta))
+    }
+
+    /// Push or replace an **OCPI 2.3.0** Token on a CPO's Receiver interface
+    /// (`PUT {url}/{country_code}/{party_id}/{token_uid}?type=`).
+    ///
+    /// `token_type` is sent as `?type=`; it may be a value the spec does not
+    /// list (`OpenEnum::Other`), which is sent verbatim. The method always sends
+    /// it, though the receiver defaults it to `RFID`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClientError`] if the request fails or the URL is invalid.
+    ///
+    /// See `specs/ocpi/2.3.0/mod_tokens.asciidoc` — Receiver Interface, PUT.
+    pub async fn put_token_2_3_0(
+        &self,
+        url: &str,
+        country_code: &str,
+        party_id: &str,
+        token_uid: &str,
+        token_type: &OpenEnum<TokenType>,
+        token: &Token230,
+    ) -> Result<(), ClientError> {
+        let mut parsed = endpoint_url(url, &[country_code, party_id, token_uid])?;
+        parsed
+            .query_pairs_mut()
+            .append_pair("type", open_token_type_str(token_type));
+        let response = self
+            .http
+            .put(parsed)
+            .header("Authorization", self.auth_header_value())
+            .ocpi_routing(&self.routing)
+            .json(token)
+            .send()
+            .await?
+            .error_for_status()?;
+        acknowledged(response).await
+    }
+
+    /// Apply a partial update (JSON merge-patch, RFC 7396) to an **OCPI 2.3.0**
+    /// Token on a CPO's Receiver interface
+    /// (`PATCH {url}/{country_code}/{party_id}/{token_uid}?type=`).
+    ///
+    /// `token_type` selects the token as for
+    /// [`put_token_2_3_0`](OcpiClient::put_token_2_3_0).
+    ///
+    /// # Errors
+    ///
+    /// - [`ClientError::NotFound`] when the server returns HTTP 404.
+    /// - [`ClientError::Http`] on network or server errors.
+    pub async fn patch_token_2_3_0<T: ocpi_types::serde::Serialize>(
+        &self,
+        url: &str,
+        country_code: &str,
+        party_id: &str,
+        token_uid: &str,
+        token_type: &OpenEnum<TokenType>,
+        partial: &T,
+    ) -> Result<(), ClientError> {
+        let mut parsed = endpoint_url(url, &[country_code, party_id, token_uid])?;
+        parsed
+            .query_pairs_mut()
+            .append_pair("type", open_token_type_str(token_type));
+        let response = self
+            .http
+            .patch(parsed)
+            .header("Authorization", self.auth_header_value())
+            .ocpi_routing(&self.routing)
+            .json(partial)
+            .send()
+            .await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(ClientError::NotFound);
+        }
+        acknowledged(response.error_for_status()?).await
+    }
+
+    /// Request real-time authorization of an **OCPI 2.3.0** Token from an eMSP
+    /// (`POST {url}/{token_uid}/authorize?type=`).
+    ///
+    /// `token_type` may be a value the spec does not list. `location` is the
+    /// optional body the eMSP checks the token against. The answer embeds the
+    /// 2.3.0 Token, so its type is kept whatever it is.
+    ///
+    /// # Errors
+    ///
+    /// - [`ClientError::NotFound`] when the eMSP responds with HTTP 404
+    ///   (OCPI 2004 — token unknown).
+    /// - [`ClientError::EmptyData`] if the success envelope carries no data.
+    /// - [`ClientError::Http`] on network or server errors.
+    ///
+    /// See `specs/ocpi/2.3.0/mod_tokens.asciidoc` — Sender Interface, POST.
+    pub async fn authorize_token_2_3_0(
+        &self,
+        url: &str,
+        token_uid: &str,
+        token_type: &OpenEnum<TokenType>,
+        location: Option<&LocationReferences>,
+    ) -> Result<AuthorizationInfo230, ClientError> {
+        let mut parsed = endpoint_url(url, &[token_uid, "authorize"])?;
+        parsed
+            .query_pairs_mut()
+            .append_pair("type", open_token_type_str(token_type));
+        let mut req = self
+            .http
+            .post(parsed)
+            .header("Authorization", self.auth_header_value())
+            .ocpi_routing(&self.routing);
+        if let Some(loc) = location {
+            req = req.json(loc);
+        }
+        let response = req.send().await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(ClientError::NotFound);
+        }
+        let response = response.error_for_status()?;
+        let envelope: OcpiResponse<AuthorizationInfo230> = read_envelope(response).await?;
+        envelope.data.ok_or(ClientError::EmptyData)
     }
 }
 
