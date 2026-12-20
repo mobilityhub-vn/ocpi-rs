@@ -1,12 +1,15 @@
 //! OCPI 2.3.0 values this crate did not know about, and values a partner made
 //! up, do not cost the object that carries them. Earlier versions stay closed.
 
-use ocpi_types::v2_3_0::{self, ConnectorType, ParkingRestriction, TokenType};
+use ocpi_types::v2_3_0::{
+    self, ConnectorType, EnvironmentalImpactCategory, ParkingRestriction, TokenType,
+};
 use ocpi_types::{v2_2_1, OpenEnum};
 use serde_json::{json, Value};
 
 const LOCATION: &str = include_str!("../../../conformance/2.3.0/locations/location.json");
 const CDR: &str = include_str!("../../../conformance/2.3.0/cdrs/na_taxed.json");
+const TARIFF: &str = include_str!("../../../conformance/2.3.0/tariffs/tax_included.json");
 
 /// The 2.3.0 fixture Location with one EVSE and connector that use values this
 /// crate does not list.
@@ -90,6 +93,57 @@ fn a_2_3_0_cdr_for_a_custom_connector_is_not_lost() {
 
     let location = cdr["cdr_location"].clone();
     assert!(serde_json::from_value::<v2_2_1::CdrLocation>(location).is_err());
+}
+
+/// An energy mix with one impact category the spec lists and one it does not.
+fn energy_mix_with_custom_impact() -> Value {
+    json!({
+        "is_green_energy": false,
+        "environ_impact": [
+            { "category": "CARBON_DIOXIDE", "amount": 372.0 },
+            { "category": "ACME_WATER_USE", "amount": 1.5 }
+        ]
+    })
+}
+
+#[test]
+fn a_2_3_0_location_and_tariff_keep_an_impact_category_they_do_not_know() {
+    let mut location: Value = serde_json::from_str(LOCATION).unwrap();
+    location["energy_mix"] = energy_mix_with_custom_impact();
+    let mut tariff: Value = serde_json::from_str(TARIFF).unwrap();
+    tariff["energy_mix"] = energy_mix_with_custom_impact();
+
+    let decoded: v2_3_0::Location = serde_json::from_value(location.clone()).unwrap();
+    let impact = &decoded.energy_mix.as_ref().unwrap().environ_impact;
+    assert_eq!(
+        impact[0].category,
+        OpenEnum::Known(EnvironmentalImpactCategory::CarbonDioxide)
+    );
+    assert_eq!(impact[1].category.other(), Some("ACME_WATER_USE"));
+    assert_eq!(
+        serde_json::to_value(&decoded).unwrap()["energy_mix"],
+        location["energy_mix"]
+    );
+
+    let decoded: v2_3_0::Tariff = serde_json::from_value(tariff.clone()).unwrap();
+    assert_eq!(
+        decoded.energy_mix.as_ref().unwrap().environ_impact[1]
+            .category
+            .other(),
+        Some("ACME_WATER_USE")
+    );
+    assert_eq!(
+        serde_json::to_value(&decoded).unwrap()["energy_mix"],
+        tariff["energy_mix"]
+    );
+}
+
+#[test]
+fn a_2_2_1_location_rejects_the_same_impact_category() {
+    let mut location: Value = serde_json::from_str(LOCATION).unwrap();
+    location["energy_mix"] = energy_mix_with_custom_impact();
+    let error = serde_json::from_value::<v2_2_1::Location>(location).unwrap_err();
+    assert!(error.to_string().contains("ACME_WATER_USE"), "{error}");
 }
 
 #[test]

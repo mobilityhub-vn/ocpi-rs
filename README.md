@@ -101,8 +101,8 @@ are `f64`.
 
 ## Values a partner adds (2.3.0)
 
-OCPI 2.3.0 lets a partner extend some enumerations. The 2.3.0 Location and CDR types hold those as
-`OpenEnum<T>`: a known value, or the partner's string as received. 2.1.1, 2.2 and 2.2.1 reject unknown
+OCPI 2.3.0 lets a partner extend some enumerations. The 2.3.0 Location, Tariff and CDR types hold those
+as `OpenEnum<T>`: a known value, or the partner's string as received. 2.1.1, 2.2 and 2.2.1 reject unknown
 values. See the [`open_enum` module](crates/ocpi-types/src/open_enum.rs).
 
 ## Support matrix
@@ -135,7 +135,8 @@ Legend: ☐ planned · ◑ in progress · ☑ done
 - The server's `rel="next"` links are relative (`<?offset=50&limit=50>`); a client has to resolve
   them against the page URL (RFC 3986), as this one does.
 - Unknown JSON fields are ignored, not preserved: relaying an object drops a partner's extensions (#271).
-- In 2.3.0, `TokenType`, `CommandType`, `ImageCategory` and `EnvironmentalImpactCategory` stay closed.
+- In 2.3.0, `TokenType` and `CommandType` stay closed. `Image::category` is a plain string in every
+  version, so an image category is not checked at all.
 - Timestamps use `chrono`, which is marked unmaintained (RUSTSEC-2026-0543). It is part of the public
   API, so replacing it will be a breaking release.
 
