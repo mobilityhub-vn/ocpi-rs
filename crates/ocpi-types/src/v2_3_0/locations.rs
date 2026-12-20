@@ -12,7 +12,10 @@
 //!   list of [`EvseParking`] linking to a `Parking` by id + an optional
 //!   [`EvsePosition`]) plus an [`Evse::accepted_service_providers`] list;
 //! - ISO 15118 Plug-and-Charge compatibility flags on the [`Connector`]
-//!   ([`Connector::capabilities`], a list of [`ConnectorCapability`]).
+//!   ([`Connector::capabilities`], a list of [`ConnectorCapability`]);
+//! - `EnvironmentalImpactCategory` becomes an `OpenEnum`, so the [`EnergyMix`]
+//!   (and its [`EnvironmentalImpact`]) forks too; the 2.3.0 [`Location`] and
+//!   [`crate::v2_3_0::Tariff`] carry it.
 //!
 //! **Slice 1** defined the new [`Parking`] object, the [`VehicleType`] /
 //! [`ParkingDirection`] enums, and the [`Location`] fork carrying
@@ -36,8 +39,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::common::{
-    BusinessDetails, CiString2, CiString25, CiString3, CiString36, DisplayText, EnergyMix,
-    GeoLocation, Image, Url,
+    BusinessDetails, CiString2, CiString25, CiString3, CiString36, DisplayText, EnergySource,
+    EnvironmentalImpactCategory, GeoLocation, Image, Url,
 };
 use crate::open_enum::OpenEnum;
 use crate::v2_2_1::{
@@ -335,6 +338,72 @@ pub struct Evse {
     pub accepted_service_providers: Vec<String>,
     /// Last update timestamp (UTC).
     pub last_updated: DateTime<Utc>,
+}
+
+// ── EnvironmentalImpact / EnergyMix ───────────────────────────────────────────
+
+/// Amount of waste produced or emitted per kWh (OCPI 2.3.0).
+///
+/// The 2.2.1 [`crate::common::EnvironmentalImpact`] with an open `category`:
+/// 2.3.0 makes `EnvironmentalImpactCategory` an `OpenEnum`, so a category this
+/// crate does not list is kept as received instead of failing the
+/// [`EnergyMix`], and with it the whole Location or Tariff.
+///
+/// Spec: `specs/ocpi/2.3.0/mod_locations.asciidoc` — EnvironmentalImpact class,
+/// EnvironmentalImpactCategory OpenEnum.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnvironmentalImpact {
+    /// The environmental impact category of this value.
+    pub category: OpenEnum<EnvironmentalImpactCategory>,
+    /// Amount of this portion in grams per kilowatthour.
+    pub amount: f64,
+}
+
+impl From<crate::common::EnvironmentalImpact> for EnvironmentalImpact {
+    fn from(impact: crate::common::EnvironmentalImpact) -> Self {
+        Self {
+            category: OpenEnum::Known(impact.category),
+            amount: impact.amount,
+        }
+    }
+}
+
+/// Energy mix and environmental impact of the energy supplied at a location or
+/// in a tariff (OCPI 2.3.0).
+///
+/// Wire-identical to the 2.2.1 [`crate::common::EnergyMix`] except that each
+/// [`EnvironmentalImpact`] has an open category. Used by the 2.3.0 [`Location`]
+/// and [`crate::v2_3_0::Tariff`].
+///
+/// Spec: `specs/ocpi/2.3.0/mod_locations.asciidoc` — EnergyMix class.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnergyMix {
+    /// True if 100% from regenerative sources (CO₂ and nuclear waste are zero).
+    pub is_green_energy: bool,
+    /// Energy sources making up this mix. Percentages should sum to 100.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub energy_sources: Vec<EnergySource>,
+    /// Nuclear waste, CO₂ exhaust and other environmental impact values.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environ_impact: Vec<EnvironmentalImpact>,
+    /// Name of the energy supplier (max 64 chars).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub supplier_name: Option<String>,
+    /// Name of the energy supplier's product or tariff plan (max 64 chars).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub energy_product_name: Option<String>,
+}
+
+impl From<crate::common::EnergyMix> for EnergyMix {
+    fn from(mix: crate::common::EnergyMix) -> Self {
+        Self {
+            is_green_energy: mix.is_green_energy,
+            energy_sources: mix.energy_sources,
+            environ_impact: mix.environ_impact.into_iter().map(Into::into).collect(),
+            supplier_name: mix.supplier_name,
+            energy_product_name: mix.energy_product_name,
+        }
+    }
 }
 
 // ── Location ──────────────────────────────────────────────────────────────────
@@ -802,5 +871,65 @@ mod tests {
         // `OpenEnum<ConnectorCapability>`, which keeps any other string.
         let json = r#""ISO_15118_99_PLUG_AND_CHARGE""#;
         assert!(serde_json::from_str::<ConnectorCapability>(json).is_err());
+    }
+
+    #[test]
+    fn energy_mix_keeps_an_impact_category_it_does_not_know() {
+        let json = r#"{
+            "is_green_energy": false,
+            "energy_sources": [
+                { "source": "GENERAL_GREEN", "percentage": 35.9 },
+                { "source": "GAS", "percentage": 6.3 }
+            ],
+            "environ_impact": [
+                { "category": "CARBON_DIOXIDE", "amount": 372 },
+                { "category": "ACME_WATER_USE", "amount": 1.5 }
+            ],
+            "supplier_name": "E.ON Energy Deutschland",
+            "energy_product_name": "E.ON DirektStrom eco"
+        }"#;
+        let mix: EnergyMix = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            mix.environ_impact[0].category,
+            OpenEnum::Known(EnvironmentalImpactCategory::CarbonDioxide)
+        );
+        assert_eq!(
+            mix.environ_impact[1].category.other(),
+            Some("ACME_WATER_USE")
+        );
+
+        let back: EnergyMix = serde_json::from_str(&serde_json::to_string(&mix).unwrap()).unwrap();
+        assert_eq!(back, mix);
+
+        // The 2.2.1 type keeps the category closed.
+        assert!(serde_json::from_str::<crate::common::EnergyMix>(json).is_err());
+    }
+
+    #[test]
+    fn energy_mix_from_2_2_1_keeps_every_value() {
+        let mix = crate::common::EnergyMix {
+            is_green_energy: false,
+            energy_sources: vec![EnergySource {
+                source: crate::common::EnergySourceCategory::Wind,
+                percentage: 100.0,
+            }],
+            environ_impact: vec![crate::common::EnvironmentalImpact {
+                category: EnvironmentalImpactCategory::NuclearWaste,
+                amount: 0.0,
+            }],
+            supplier_name: Some("Supplier".into()),
+            energy_product_name: Some("Product".into()),
+        };
+        let converted = EnergyMix::from(mix.clone());
+        assert_eq!(
+            serde_json::to_value(&converted).unwrap(),
+            serde_json::to_value(&mix).unwrap()
+        );
+    }
+
+    #[test]
+    fn empty_impact_category_is_rejected() {
+        let json = r#"{ "category": "", "amount": 1.0 }"#;
+        assert!(serde_json::from_str::<EnvironmentalImpact>(json).is_err());
     }
 }

@@ -61,7 +61,9 @@
 //!   enums and the [`Location`] fork (`parking_places` + `help_phone`); slice 2
 //!   forks [`Evse`] (`parking` refs + `accepted_service_providers`) and
 //!   [`Connector`] (ISO 15118 [`ConnectorCapability`] `capabilities`), so those
-//!   two composites are now `v2_3_0`-local, not re-exports.
+//!   two composites are now `v2_3_0`-local, not re-exports. [`EnergyMix`] forks
+//!   so its [`EnvironmentalImpact`] category is an `OpenEnum`; the 2.3.0
+//!   [`Location`] and [`Tariff`] carry it.
 //! - **Tariffs** — North-American tax delta implemented (#178): the `tariffs`
 //!   submodule forks [`Tariff`] to carry `tax_included`, tax-aware
 //!   [`PriceLimit`] min/max prices, and `preauthorize_amount`.
@@ -70,11 +72,10 @@
 //!   so their cost fields carry the reworked [`Price`] (`before_taxes` + itemised
 //!   [`TaxAmount`]) instead of the VAT-only 2.2.1 `Price`; the [`Cdr`] embeds the
 //!   2.3.0 [`Tariff`] in its `tariffs` list.
-//! - The transport wiring for these forked objects is not implemented yet — each
-//!   lands in its own follow-up over this module.
 //!
-//! Until a module's full transport (types + client + server) is in place the
-//! README support-matrix 2.3.0 column stays ☐ (planned), not ◑/☑.
+//! Every forked object has its 2.3.0 transport: the `…_2_3_0` client methods
+//! and server routers. Modules without a 2.3.0 delta (Tokens, Commands,
+//! ChargingProfiles, HubClientInfo) use the 2.2.1 transport unchanged.
 
 // ── Payments (new in 2.3.0) ───────────────────────────────────────────────────
 //
@@ -121,9 +122,12 @@ pub use credentials::{Credentials, CredentialsRole};
 // refs + `accepted_service_providers`) and `Connector` (ISO 15118
 // `capabilities`) composites, so those two are no longer re-exports.
 mod locations;
+// The value types an `EnergyMix` is built from are the shared 2.2.1 ones;
+// re-exported so a 2.3.0 energy mix can be written from this module alone.
+pub use crate::common::{EnergySource, EnergySourceCategory, EnvironmentalImpactCategory};
 pub use locations::{
-    Connector, ConnectorCapability, Evse, EvseParking, EvsePosition, Location, Parking,
-    ParkingDirection, VehicleType,
+    Connector, ConnectorCapability, EnergyMix, EnvironmentalImpact, Evse, EvseParking,
+    EvsePosition, Location, Parking, ParkingDirection, VehicleType,
 };
 
 // The North-American tax delta: `Tariff` forks to carry `tax_included`,

@@ -30,8 +30,10 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-use crate::common::{CiString2, CiString3, CiString36, DisplayText, EnergyMix, Url};
+use crate::common::{CiString2, CiString3, CiString36, DisplayText, Url};
 use crate::v2_2_1::{TariffElement, TariffType};
+
+use super::locations::EnergyMix;
 
 /// Describes whether tax has to be added to the amounts in a [`Tariff`].
 ///
