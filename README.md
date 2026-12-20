@@ -136,8 +136,8 @@ Legend: ☐ planned · ◑ in progress · ☑ done
   them against the page URL (RFC 3986), as this one does.
 - Unknown JSON fields are ignored, not preserved: relaying an object drops a partner's extensions (#271).
 - In 2.3.0, `CommandType` stays closed, and so does `TokenType` in `StartSession` and `ReserveNow`.
-  `v2_3_0::Token` accepts any type, but the 2.3.0 Tokens module still rides the 2.2.1 client and
-  router, which take only listed types (#276). `Image::category` is a plain string in every version,
+  `v2_3_0::Token` accepts any type and `tokens_2_3_0_router` serves it, but the client has no 2.3.0
+  Tokens methods yet: its 2.2.1 ones take only listed types (#276). `Image::category` is a plain string in every version,
   so an image category is not checked at all.
 - Timestamps use `chrono`, which is marked unmaintained (RUSTSEC-2026-0543). It is part of the public
   API, so replacing it will be a breaking release.

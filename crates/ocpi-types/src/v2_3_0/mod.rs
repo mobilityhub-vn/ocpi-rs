@@ -79,8 +79,8 @@
 //!   stays closed for now.
 //!
 //! Every forked object has its 2.3.0 transport (the `…_2_3_0` client methods
-//! and server routers), except Tokens, whose 2.3.0 transport is still to come
-//! (#276). Modules without a 2.3.0 delta (Commands, ChargingProfiles,
+//! and server routers), except that Tokens has its server router
+//! (`tokens_2_3_0_router`) but no 2.3.0 client methods yet (#276). Modules without a 2.3.0 delta (Commands, ChargingProfiles,
 //! HubClientInfo) use the 2.2.1 transport unchanged.
 
 // ── Payments (new in 2.3.0) ───────────────────────────────────────────────────
