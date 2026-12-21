@@ -101,9 +101,11 @@ are `f64`.
 
 ## Values a partner adds (2.3.0)
 
-OCPI 2.3.0 lets a partner extend some enumerations. The 2.3.0 Location, Tariff and CDR types hold those
-as `OpenEnum<T>`: a known value, or the partner's string as received. 2.1.1, 2.2 and 2.2.1 reject unknown
-values. See the [`open_enum` module](crates/ocpi-types/src/open_enum.rs).
+OCPI 2.3.0 lets a partner extend some enumerations. The 2.3.0 Location, Tariff, Session, CDR, Token and
+command types hold those as `OpenEnum<T>`: a known value, or the partner's string as received. 2.1.1, 2.2
+and 2.2.1 reject unknown values. A 2.3.0 command the spec does not list reaches the Commands handler,
+which answers `NOT_SUPPORTED` unless it knows it. See the
+[`open_enum` module](crates/ocpi-types/src/open_enum.rs).
 
 ## Support matrix
 
@@ -135,9 +137,7 @@ Legend: ☐ planned · ◑ in progress · ☑ done
 - The server's `rel="next"` links are relative (`<?offset=50&limit=50>`); a client has to resolve
   them against the page URL (RFC 3986), as this one does.
 - Unknown JSON fields are ignored, not preserved: relaying an object drops a partner's extensions (#271).
-- In 2.3.0, `commands_2_3_0_router` takes any command and any token type, but the client has no
-  2.3.0 Commands methods yet (#276). `Image::category` is a plain string in every version, so an
-  image category is not checked at all.
+- `Image::category` is a plain string in every version, so an image category is not checked at all.
 - Timestamps use `chrono`, which is marked unmaintained (RUSTSEC-2026-0543). It is part of the public
   API, so replacing it will be a breaking release.
 
@@ -167,7 +167,7 @@ ocpi validate ./response.json
 - [x] **M5** — Tariffs + Tokens (2.2.1)
 - [x] **M6** — Commands + ChargingProfiles + HubClientInfo → **OCPI 2.2.1 complete** ✅
 - [x] **M7** — OCPI 2.1.1 (+ 2.2 / 2.0 back-coverage)
-- [ ] **M8** — OCPI 2.3.0 (Payments, terminals, new fields)
+- [x] **M8** — OCPI 2.3.0 (Payments, terminals, new fields, open enumerations)
 - [ ] **M9** — Conformance, fuzzing, docs site, 3.0 forward-scaffold
   - [x] Conformance corpus, fuzz harness
 

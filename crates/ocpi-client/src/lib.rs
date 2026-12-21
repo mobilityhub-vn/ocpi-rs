@@ -109,6 +109,9 @@ use ocpi_types::v2_3_0::Credentials as Credentials230;
 // Carried by the `*_token*_2_3_0` methods.
 use ocpi_types::v2_3_0::{AuthorizationInfo as AuthorizationInfo230, Token as Token230};
 use ocpi_types::OpenEnum;
+// The OCPI 2.3.0 Commands objects that embed the 2.3.0 Token (#276). Carried by
+// `start_session_2_3_0` / `reserve_now_2_3_0`.
+use ocpi_types::v2_3_0::{ReserveNow as ReserveNow230, StartSession as StartSession230};
 use url::Url;
 
 fn token_type_str(t: TokenType) -> &'static str {
@@ -2867,6 +2870,87 @@ impl OcpiClient {
             .await?
             .error_for_status()?;
         acknowledged(response).await
+    }
+
+    // ── Commands (OCPI 2.3.0) ──────────────────────────────────────────────────
+
+    /// Send an **OCPI 2.3.0** command to a CPO's commands endpoint
+    /// (`POST {commands_url}/{command}`) and return its synchronous
+    /// [`CommandResponse`].
+    ///
+    /// `CommandType` is an OpenEnum in 2.3.0, so `command` may be one the spec
+    /// does not list (`OpenEnum::Other`), sent verbatim with a `body` whose
+    /// shape the two parties agreed on. A receiver that does not support it
+    /// answers with `result: NOT_SUPPORTED`. For a listed command prefer the
+    /// typed methods: [`start_session_2_3_0`](OcpiClient::start_session_2_3_0),
+    /// [`reserve_now_2_3_0`](OcpiClient::reserve_now_2_3_0), or the 2.2.1
+    /// [`stop_session`](OcpiClient::stop_session),
+    /// [`cancel_reservation`](OcpiClient::cancel_reservation) and
+    /// [`unlock_connector`](OcpiClient::unlock_connector), whose objects are
+    /// unchanged in 2.3.0.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClientError`] if the request fails or the response carries no data.
+    ///
+    /// See `specs/ocpi/2.3.0/mod_commands.asciidoc` — Receiver Interface, POST.
+    pub async fn post_command_2_3_0<B: ocpi_types::serde::Serialize>(
+        &self,
+        commands_url: &str,
+        command: &OpenEnum<CommandType>,
+        body: &B,
+    ) -> Result<CommandResponse, ClientError> {
+        let name = match command {
+            OpenEnum::Known(known) => ocpi_types::serde_json::to_value(known)?
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_default(),
+            OpenEnum::Other(text) => text.clone(),
+        };
+        let endpoint = endpoint_url(commands_url, &[&name])?;
+        let response = self
+            .http
+            .post(endpoint)
+            .header("Authorization", self.auth_header_value())
+            .ocpi_routing(&self.routing)
+            .json(body)
+            .send()
+            .await?
+            .error_for_status()?;
+        let envelope: OcpiResponse<CommandResponse> = read_envelope(response).await?;
+        envelope.data.ok_or(ClientError::EmptyData)
+    }
+
+    /// Send an **OCPI 2.3.0** `START_SESSION` command to a CPO's commands
+    /// endpoint. The [`ocpi_types::v2_3_0::StartSession`] carries the 2.3.0
+    /// Token, so its type may be one the spec does not list.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClientError`] if the request fails or the response carries no data.
+    pub async fn start_session_2_3_0(
+        &self,
+        commands_url: &str,
+        cmd: StartSession230,
+    ) -> Result<CommandResponse, ClientError> {
+        self.post_command(commands_url, CommandType::StartSession, &cmd)
+            .await
+    }
+
+    /// Send an **OCPI 2.3.0** `RESERVE_NOW` command to a CPO's commands
+    /// endpoint. The [`ocpi_types::v2_3_0::ReserveNow`] carries the 2.3.0
+    /// Token, so its type may be one the spec does not list.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClientError`] if the request fails or the response carries no data.
+    pub async fn reserve_now_2_3_0(
+        &self,
+        commands_url: &str,
+        cmd: ReserveNow230,
+    ) -> Result<CommandResponse, ClientError> {
+        self.post_command(commands_url, CommandType::ReserveNow, &cmd)
+            .await
     }
 
     // ── Commands (OCPI 2.1.1) ──────────────────────────────────────────────────

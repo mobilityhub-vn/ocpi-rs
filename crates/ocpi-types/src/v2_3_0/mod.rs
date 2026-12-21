@@ -77,13 +77,13 @@
 //!   [`Location`]), the Tokens module's [`Token`] and [`AuthorizationInfo`], and
 //!   the Commands objects that embed a Token, [`StartSession`] and [`ReserveNow`]
 //!   (the `commands` submodule). The other Commands objects re-export 2.2.1.
+//! - **CommandType** — also an `OpenEnum` in 2.3.0. It names the command in the
+//!   URL rather than a field, so the open handling lives in the transport: the
+//!   client's `post_command_2_3_0` and the server's `commands_2_3_0_router`.
 //!
 //! Every forked object has its 2.3.0 transport (the `…_2_3_0` client methods
-//! and server routers), except that the 2.3.0 [`StartSession`] and
-//! [`ReserveNow`] have their server router (`commands_2_3_0_router`) but no
-//! 2.3.0 client methods yet (#276). Modules without
-//! a 2.3.0 delta (ChargingProfiles, HubClientInfo) use the 2.2.1 transport
-//! unchanged.
+//! and server routers). Modules without a 2.3.0 delta (ChargingProfiles,
+//! HubClientInfo) use the 2.2.1 transport unchanged.
 
 // ── Payments (new in 2.3.0) ───────────────────────────────────────────────────
 //
