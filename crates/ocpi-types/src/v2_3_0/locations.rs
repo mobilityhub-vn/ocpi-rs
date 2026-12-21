@@ -45,8 +45,10 @@ use crate::common::{
 use crate::open_enum::OpenEnum;
 use crate::v2_2_1::{
     AdditionalGeoLocation, Capability, ConnectorFormat, ConnectorType, Facility, Hours,
-    ParkingRestriction, ParkingType, PowerType, PublishTokenType, Status, StatusSchedule,
+    ParkingRestriction, ParkingType, PowerType, Status, StatusSchedule,
 };
+
+use super::tokens::PublishTokenType;
 
 // ── VehicleType ───────────────────────────────────────────────────────────────
 

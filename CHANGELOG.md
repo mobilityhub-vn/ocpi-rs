@@ -12,6 +12,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   whose `EnvironmentalImpact::category` is an `OpenEnum<EnvironmentalImpactCategory>`. OCPI 2.3.0 lets a
   partner add impact categories; a Location or Tariff carrying one used to fail as a whole. Convert a
   2.2.1 mix with `v2_3_0::EnergyMix::from`. Breaking.
+- **`v2_3_0::CdrToken` and `v2_3_0::PublishTokenType` are their own types**, with
+  `token_type: OpenEnum<TokenType>`; the 2.3.0 `Session`, `Cdr` (`cdr_token`) and `Location`
+  (`publish_allowed_to`) use them. A 2.3.0 Session, CDR or Location whose token has a type the
+  spec does not list used to fail as a whole. Convert the 2.2.1 types with `From`. Breaking.
 
 ### Fixed
 

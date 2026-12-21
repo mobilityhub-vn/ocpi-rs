@@ -19,9 +19,11 @@
 //!   [`Tariff`](super::Tariff) (with its required `tax_included` flag), as the
 //!   CDR object table references the 2.3.0 Tariff object.
 //!
-//! Every other field is wire-identical to 2.2.1, so the sub-types
-//! ([`CdrToken`](crate::v2_2_1::CdrToken), [`AuthMethod`](crate::v2_2_1::AuthMethod),
-//! [`CdrLocation`](crate::v2_2_1::CdrLocation),
+//! The [`cdr_token`](Cdr::cdr_token) is the 2.3.0 [`CdrToken`](super::CdrToken)
+//! and the [`cdr_location`](Cdr::cdr_location) the 2.3.0 [`CdrLocation`]: their
+//! `type` and `connector_standard` are open (#276). Every other field is
+//! wire-identical to 2.2.1, so the sub-types
+//! ([`AuthMethod`](crate::v2_2_1::AuthMethod),
 //! [`ChargingPeriod`](crate::v2_2_1::ChargingPeriod) — which carries no cost, only
 //! metered dimensions — and [`SignedData`](crate::v2_2_1::SignedData)) stay plain
 //! re-uses of the 2.2.1 types.
@@ -41,10 +43,10 @@ use serde::{Deserialize, Serialize};
 use crate::common::{CiString2, CiString3, CiString36, CiString39, CiString48, GeoLocation};
 use crate::open_enum::OpenEnum;
 use crate::v2_2_1::{
-    AuthMethod, CdrToken, ChargingPeriod, ConnectorFormat, ConnectorType, PowerType, SignedData,
+    AuthMethod, ChargingPeriod, ConnectorFormat, ConnectorType, PowerType, SignedData,
 };
 
-use super::{Price, Tariff};
+use super::{CdrToken, Price, Tariff};
 
 /// The 2.3.0 CDR location snapshot.
 ///
