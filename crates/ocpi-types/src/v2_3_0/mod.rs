@@ -80,7 +80,8 @@
 //!
 //! Every forked object has its 2.3.0 transport (the `…_2_3_0` client methods
 //! and server routers), except that the 2.3.0 [`StartSession`] and
-//! [`ReserveNow`] have no 2.3.0 Commands transport yet (#276). Modules without
+//! [`ReserveNow`] have their server router (`commands_2_3_0_router`) but no
+//! 2.3.0 client methods yet (#276). Modules without
 //! a 2.3.0 delta (ChargingProfiles, HubClientInfo) use the 2.2.1 transport
 //! unchanged.
 

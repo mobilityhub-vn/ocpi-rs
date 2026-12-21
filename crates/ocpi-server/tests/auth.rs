@@ -39,6 +39,7 @@ fn routers(auth: &Auth) -> Vec<(&'static str, Router)> {
         commands_router,
         commands_2_1_1_router,
         commands_2_2_router,
+        commands_2_3_0_router,
         charging_profiles_router,
         charging_profiles_sender_router,
         hub_client_info_router,
@@ -139,6 +140,13 @@ async fn a_write_without_a_token_never_reaches_the_handler() {
             commands_router(Arc::default(), good()),
             Method::POST,
             "/commands/START_SESSION",
+        ),
+        // A command the spec does not list reaches a handler in 2.3.0, so it
+        // has to be refused at the token check too.
+        (
+            commands_2_3_0_router(Arc::default(), good()),
+            Method::POST,
+            "/commands/ACME_PREHEAT",
         ),
     ];
     for (router, method, path) in cases {

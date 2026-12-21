@@ -76,6 +76,9 @@ use ocpi_types::v2_1_1::{
 // [`Tokens230Config`].
 use ocpi_types::v2_3_0::{AuthorizationInfo as AuthorizationInfo230, Token as Token230};
 use ocpi_types::OpenEnum;
+// The OCPI 2.3.0 Commands objects that embed the 2.3.0 Token (#276), served by
+// `commands_2_3_0_router`.
+use ocpi_types::v2_3_0::{ReserveNow as ReserveNow230, StartSession as StartSession230};
 // The OCPI 2.1.1 Locations objects (required `type`, no `country_code`/`party_id`
 // on the object, singular `Connector.tariff_id`), aliased to keep them distinct
 // from the root-exported 2.2.1 `Location`/`Evse`/`Connector`. The receiver
@@ -5204,6 +5207,175 @@ impl Commands22Handler for Commands22Config {
     }
 }
 
+// ── Commands230Handler (OCPI 2.3.0) ─────────────────────────────────────────────
+
+/// Handles the **OCPI 2.3.0** Commands module endpoints.
+///
+/// Mirrors [`CommandsHandler`] (2.2.1) with two differences:
+///
+/// - `START_SESSION` and `RESERVE_NOW` carry the 2.3.0 [`StartSession230`] and
+///   [`ReserveNow230`], whose Token may have a type the spec does not list.
+/// - `CommandType` is an `OpenEnum` in 2.3.0: a partner may send a command the
+///   spec does not list. It reaches
+///   [`handle_other_command`](Self::handle_other_command) with its body as
+///   JSON; a receiver that cannot carry it out answers `NOT_SUPPORTED`. A
+///   result for such a command reaches
+///   [`receive_command_result`](Self::receive_command_result) as
+///   `OpenEnum::Other`.
+///
+/// Spec: `specs/ocpi/2.3.0/mod_commands.asciidoc`.
+#[allow(async_fn_in_trait)]
+pub trait Commands230Handler {
+    /// Receive a `CANCEL_RESERVATION` command — receiver interface.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError`] if the command cannot be forwarded to the Charge Point.
+    async fn handle_cancel_reservation(
+        &self,
+        cmd: CancelReservation,
+    ) -> Result<CommandResponse, ServerError>;
+
+    /// Receive a `RESERVE_NOW` command — receiver interface.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError`] if the command cannot be forwarded to the Charge Point.
+    async fn handle_reserve_now(&self, cmd: ReserveNow230) -> Result<CommandResponse, ServerError>;
+
+    /// Receive a `START_SESSION` command — receiver interface.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError`] if the command cannot be forwarded to the Charge Point.
+    async fn handle_start_session(
+        &self,
+        cmd: StartSession230,
+    ) -> Result<CommandResponse, ServerError>;
+
+    /// Receive a `STOP_SESSION` command — receiver interface.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError`] if the command cannot be forwarded to the Charge Point.
+    async fn handle_stop_session(&self, cmd: StopSession) -> Result<CommandResponse, ServerError>;
+
+    /// Receive an `UNLOCK_CONNECTOR` command — receiver interface.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError`] if the command cannot be forwarded to the Charge Point.
+    async fn handle_unlock_connector(
+        &self,
+        cmd: UnlockConnector,
+    ) -> Result<CommandResponse, ServerError>;
+
+    /// Receive a command the spec does not list — receiver interface
+    /// (`POST /commands/{command}`). `command` is the path segment as sent;
+    /// `body` is the request body, whose shape the partner defines.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError`] if the command cannot be forwarded to the Charge Point.
+    async fn handle_other_command(
+        &self,
+        command: &str,
+        body: ocpi_types::serde_json::Value,
+    ) -> Result<CommandResponse, ServerError>;
+
+    /// Receive the asynchronous result from the Charge Point — sender interface
+    /// (`POST /commands/{command}/result`), for a listed command or not.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServerError`] if the result cannot be processed.
+    async fn receive_command_result(
+        &self,
+        command: OpenEnum<CommandType>,
+        result: CommandResult,
+    ) -> Result<(), ServerError>;
+}
+
+// ── Commands230Config (OCPI 2.3.0) ──────────────────────────────────────────────
+
+/// Stateless placeholder **OCPI 2.3.0** Commands handler for use with
+/// [`http::commands_2_3_0_router`].
+///
+/// Returns [`CommandResponseType::NotSupported`] for every incoming command,
+/// listed or not, and accepts every result. Implement [`Commands230Handler`] on
+/// your own type for real CPO/OCPP bridging.
+#[derive(Debug, Default)]
+pub struct Commands230Config;
+
+impl Commands230Config {
+    /// Create a new `Commands230Config` placeholder.
+    #[must_use]
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// Returns the default "not supported" [`CommandResponse`].
+    #[must_use]
+    pub fn not_supported_response() -> CommandResponse {
+        CommandResponse {
+            result: CommandResponseType::NotSupported,
+            timeout: 30,
+            message: vec![],
+        }
+    }
+}
+
+#[allow(async_fn_in_trait)]
+impl Commands230Handler for Commands230Config {
+    async fn handle_cancel_reservation(
+        &self,
+        _cmd: CancelReservation,
+    ) -> Result<CommandResponse, ServerError> {
+        Ok(Self::not_supported_response())
+    }
+
+    async fn handle_reserve_now(
+        &self,
+        _cmd: ReserveNow230,
+    ) -> Result<CommandResponse, ServerError> {
+        Ok(Self::not_supported_response())
+    }
+
+    async fn handle_start_session(
+        &self,
+        _cmd: StartSession230,
+    ) -> Result<CommandResponse, ServerError> {
+        Ok(Self::not_supported_response())
+    }
+
+    async fn handle_stop_session(&self, _cmd: StopSession) -> Result<CommandResponse, ServerError> {
+        Ok(Self::not_supported_response())
+    }
+
+    async fn handle_unlock_connector(
+        &self,
+        _cmd: UnlockConnector,
+    ) -> Result<CommandResponse, ServerError> {
+        Ok(Self::not_supported_response())
+    }
+
+    async fn handle_other_command(
+        &self,
+        _command: &str,
+        _body: ocpi_types::serde_json::Value,
+    ) -> Result<CommandResponse, ServerError> {
+        Ok(Self::not_supported_response())
+    }
+
+    async fn receive_command_result(
+        &self,
+        _command: OpenEnum<CommandType>,
+        _result: CommandResult,
+    ) -> Result<(), ServerError> {
+        Ok(())
+    }
+}
+
 // ── ChargingProfilesHandler ───────────────────────────────────────────────────
 
 /// Handles the OCPI ChargingProfiles module endpoints.
@@ -7451,18 +7623,20 @@ pub mod http {
     use crate::{
         token_type_2_1_1_str, token_type_str, Cdrs2111Config, Cdrs22Config, Cdrs230Config,
         CdrsConfig, ChargingProfilesConfig, ChargingProfilesHandler, Commands2111Config,
-        Commands2111Handler, Commands22Config, Commands22Handler, CommandsConfig, CommandsHandler,
-        Credentials2111Config, Credentials230Config, CredentialsConfig, HubClientInfoConfig,
-        Locations2111Config, Locations22Config, Locations230Config, LocationsConfig,
-        Payments230Config, ServerError, Sessions2111Config, Sessions230Config, SessionsConfig,
-        Tariffs2111Config, Tariffs230Config, TariffsConfig, Tokens2111Config, Tokens230Config,
-        TokensConfig, VersionsConfig,
+        Commands2111Handler, Commands22Config, Commands22Handler, Commands230Config,
+        Commands230Handler, CommandsConfig, CommandsHandler, Credentials2111Config,
+        Credentials230Config, CredentialsConfig, HubClientInfoConfig, Locations2111Config,
+        Locations22Config, Locations230Config, LocationsConfig, Payments230Config, ServerError,
+        Sessions2111Config, Sessions230Config, SessionsConfig, Tariffs2111Config, Tariffs230Config,
+        TariffsConfig, Tokens2111Config, Tokens230Config, TokensConfig, VersionsConfig,
     };
     // The OCPI 2.3.0 Tokens objects served by `tokens_2_3_0_router` — the 2.2.1
     // shape with an open `TokenType`.
     use crate::open_token_type_str;
     use ocpi_types::v2_3_0::{AuthorizationInfo as AuthorizationInfo230, Token as Token230};
     use ocpi_types::OpenEnum;
+    // The OCPI 2.3.0 Commands objects served by `commands_2_3_0_router`.
+    use ocpi_types::v2_3_0::{ReserveNow as ReserveNow230, StartSession as StartSession230};
     // The flat OCPI 2.1.1 credentials object served by `credentials_2_1_1_router`.
     use ocpi_types::v2_1_1::Credentials as Credentials2111;
     // The OCPI 2.1.1 `Tariff` served by `tariffs_2_1_1_router`.
@@ -10909,6 +11083,269 @@ pub mod http {
                 )),
             )
                 .into_response(),
+        }
+    }
+
+    // ── Commands (OCPI 2.3.0) ───────────────────────────────────────────────────
+
+    /// Build an axum router for the OCPI **2.3.0** Commands module.
+    ///
+    /// Exposes:
+    /// - `POST /commands/{command}` — receiver (CPO). A listed command's body is
+    ///   read as its 2.3.0 object (`START_SESSION` and `RESERVE_NOW` carry the
+    ///   2.3.0 Token, so any token type). `CommandType` is an `OpenEnum` in
+    ///   2.3.0, so any other command is passed to
+    ///   [`Commands230Handler::handle_other_command`] rather than refused.
+    /// - `POST /commands/{command}/result` — sender result callback (eMSP), for
+    ///   a listed command or not.
+    ///
+    /// A body that is not the listed command's object is refused with HTTP 400
+    /// and OCPI status 2001. The default [`Commands230Config`] responds
+    /// `NOT_SUPPORTED` to every command.
+    ///
+    /// Every route requires a valid token, decided by `auth` (see [`Auth`]).
+    pub fn commands_2_3_0_router(config: Arc<Commands230Config>, auth: Auth) -> Router {
+        secure(
+            Router::new()
+                .route("/commands/{command}", post(cmds_230_command))
+                .route("/commands/{command}/result", post(cmds_230_receive_result))
+                .with_state(config),
+            auth,
+        )
+    }
+
+    /// The `{command}` path segment as a 2.3.0 `CommandType`, listed or not.
+    fn command_230(command: &str) -> Result<OpenEnum<CommandType>, String> {
+        ocpi_types::serde_json::from_value(ocpi_types::serde_json::Value::String(
+            command.to_owned(),
+        ))
+        .map_err(|e| format!("invalid command {command:?}: {e}"))
+    }
+
+    /// The body of a listed command, read as its object.
+    fn command_body_230<T: ocpi_types::serde::de::DeserializeOwned>(
+        command: &str,
+        body: ocpi_types::serde_json::Value,
+    ) -> Result<T, String> {
+        ocpi_types::serde_json::from_value(body).map_err(|e| format!("invalid {command} body: {e}"))
+    }
+
+    /// HTTP 400 with OCPI status 2001 (invalid or missing parameters).
+    fn refused_230(message: String) -> Response {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(OcpiResponse::<CommandResponse>::error(
+                OcpiStatusCode::InvalidParameters,
+                message,
+            )),
+        )
+            .into_response()
+    }
+
+    async fn cmds_230_command(
+        State(cfg): State<Arc<Commands230Config>>,
+        Path(command): Path<String>,
+        Json(body): Json<ocpi_types::serde_json::Value>,
+    ) -> Response {
+        let outcome = match command_230(&command) {
+            Err(message) => return refused_230(message),
+            Ok(OpenEnum::Known(CommandType::CancelReservation)) => {
+                match command_body_230::<CancelReservation>(&command, body) {
+                    Ok(cmd) => cfg.handle_cancel_reservation(cmd).await,
+                    Err(message) => return refused_230(message),
+                }
+            }
+            Ok(OpenEnum::Known(CommandType::ReserveNow)) => {
+                match command_body_230::<ReserveNow230>(&command, body) {
+                    Ok(cmd) => cfg.handle_reserve_now(cmd).await,
+                    Err(message) => return refused_230(message),
+                }
+            }
+            Ok(OpenEnum::Known(CommandType::StartSession)) => {
+                match command_body_230::<StartSession230>(&command, body) {
+                    Ok(cmd) => cfg.handle_start_session(cmd).await,
+                    Err(message) => return refused_230(message),
+                }
+            }
+            Ok(OpenEnum::Known(CommandType::StopSession)) => {
+                match command_body_230::<StopSession>(&command, body) {
+                    Ok(cmd) => cfg.handle_stop_session(cmd).await,
+                    Err(message) => return refused_230(message),
+                }
+            }
+            Ok(OpenEnum::Known(CommandType::UnlockConnector)) => {
+                match command_body_230::<UnlockConnector>(&command, body) {
+                    Ok(cmd) => cfg.handle_unlock_connector(cmd).await,
+                    Err(message) => return refused_230(message),
+                }
+            }
+            // Unlisted commands, and any `CommandType` a later version of this
+            // crate adds before this router learns its object.
+            Ok(_) => cfg.handle_other_command(&command, body).await,
+        };
+        match outcome {
+            Ok(resp) => Json(OcpiResponse::success(resp)).into_response(),
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(OcpiResponse::<CommandResponse>::error(
+                    e.status_code(),
+                    e.to_string(),
+                )),
+            )
+                .into_response(),
+        }
+    }
+
+    async fn cmds_230_receive_result(
+        State(cfg): State<Arc<Commands230Config>>,
+        Path(command): Path<String>,
+        Json(result): Json<CommandResult>,
+    ) -> Response {
+        let command = match command_230(&command) {
+            Ok(command) => command,
+            Err(message) => return refused_230(message),
+        };
+        match cfg.receive_command_result(command, result).await {
+            Ok(()) => Json(OcpiResponse::<CommandResult>::success_empty()).into_response(),
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(OcpiResponse::<CommandResult>::error(
+                    e.status_code(),
+                    e.to_string(),
+                )),
+            )
+                .into_response(),
+        }
+    }
+
+    #[cfg(test)]
+    mod commands_2_3_0_tests {
+        use super::*;
+        use axum::body::Body;
+        use axum::http::Request;
+        use ocpi_types::serde_json::{json, Value};
+        use tower::ServiceExt as _;
+
+        const RESPONSE_URL: &str = "https://emsp.example/ocpi/2.3.0/commands/X/1";
+
+        /// A Token as an eMSP sends it in a command, with the given `type`.
+        fn token(token_type: &str) -> Value {
+            json!({
+                "country_code": "DE",
+                "party_id": "TNM",
+                "uid": "APP-USER-0042",
+                "type": token_type,
+                "contract_id": "DE8ACC12E46L89",
+                "issuer": "TheNewMotion",
+                "valid": true,
+                "whitelist": "NEVER",
+                "last_updated": "2018-12-10T17:16:15Z"
+            })
+        }
+
+        async fn post(uri: &str, body: Value) -> (u16, Value) {
+            let router =
+                commands_2_3_0_router(Arc::new(Commands230Config::new()), Auth::disabled());
+            let request = Request::post(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let response = router.oneshot(request).await.unwrap();
+            let status = response.status().as_u16();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (
+                status,
+                ocpi_types::serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            )
+        }
+
+        fn assert_not_supported(answer: &(u16, Value)) {
+            assert_eq!(answer.0, 200, "{answer:?}");
+            assert_eq!(answer.1["status_code"], 1000, "{answer:?}");
+            assert_eq!(answer.1["data"]["result"], "NOT_SUPPORTED", "{answer:?}");
+        }
+
+        #[tokio::test]
+        async fn every_listed_command_is_read_as_its_2_3_0_object() {
+            let token = token("ACME_WEARABLE");
+            for (command, body) in [
+                (
+                    "START_SESSION",
+                    json!({ "response_url": RESPONSE_URL, "token": token, "location_id": "LOC1" }),
+                ),
+                (
+                    "RESERVE_NOW",
+                    json!({
+                        "response_url": RESPONSE_URL, "token": token,
+                        "expiry_date": "2026-12-20T18:00:00Z",
+                        "reservation_id": "RES-1", "location_id": "LOC1"
+                    }),
+                ),
+                (
+                    "CANCEL_RESERVATION",
+                    json!({ "response_url": RESPONSE_URL, "reservation_id": "RES-1" }),
+                ),
+                (
+                    "STOP_SESSION",
+                    json!({ "response_url": RESPONSE_URL, "session_id": "S1" }),
+                ),
+                (
+                    "UNLOCK_CONNECTOR",
+                    json!({
+                        "response_url": RESPONSE_URL, "location_id": "LOC1",
+                        "evse_uid": "3256", "connector_id": "1"
+                    }),
+                ),
+            ] {
+                // A token of an unlisted type is read, so the placeholder answers.
+                assert_not_supported(&post(&format!("/commands/{command}"), body).await);
+            }
+        }
+
+        #[tokio::test]
+        async fn an_unlisted_command_answers_not_supported() {
+            // CommandType is an OpenEnum in 2.3.0: a partner's own command is
+            // not an error, it is a command this receiver does not support.
+            let answer = post(
+                "/commands/ACME_PREHEAT",
+                json!({ "response_url": RESPONSE_URL, "minutes": 20 }),
+            )
+            .await;
+            assert_not_supported(&answer);
+        }
+
+        #[tokio::test]
+        async fn a_listed_command_with_another_body_is_refused_with_2001() {
+            let answer = post(
+                "/commands/START_SESSION",
+                json!({ "response_url": RESPONSE_URL, "location_id": "LOC1" }),
+            )
+            .await;
+            assert_eq!(answer.0, 400, "{answer:?}");
+            assert_eq!(answer.1["status_code"], 2001, "{answer:?}");
+
+            // An empty token type is not a type.
+            let answer = post(
+                "/commands/START_SESSION",
+                json!({ "response_url": RESPONSE_URL, "token": token(""), "location_id": "LOC1" }),
+            )
+            .await;
+            assert_eq!(answer.1["status_code"], 2001, "{answer:?}");
+        }
+
+        #[tokio::test]
+        async fn a_result_is_accepted_for_any_command() {
+            for command in ["START_SESSION", "ACME_PREHEAT"] {
+                let answer = post(
+                    &format!("/commands/{command}/result"),
+                    json!({ "result": "ACCEPTED" }),
+                )
+                .await;
+                assert_eq!(answer.0, 200, "{command}: {answer:?}");
+                assert_eq!(answer.1["status_code"], 1000, "{command}: {answer:?}");
+            }
         }
     }
 
