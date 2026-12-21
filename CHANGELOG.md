@@ -13,6 +13,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   partner add impact categories; a Location or Tariff carrying one used to fail as a whole. Convert a
   2.2.1 mix with `v2_3_0::EnergyMix::from`. Breaking.
 
+### Fixed
+
+- **Object ids are percent-encoded in URLs.** An OCPI id is a `CiString`, which allows any printable
+  ASCII. The client joined ids into request paths unencoded, so a uid like `A#B` was sent as `…/A`
+  and could overwrite token `A`; `?`, `/` and `%` misrouted the same way. Every client method now
+  sends each id as one encoded path segment. The server encodes ids the same way in the URLs it
+  hands out: a CDR's `Location` and the Payments retrieval URLs.
+- An empty, `.` or `..` id is refused with the new `ClientError::PathSegment` before any request is
+  sent: URL normalisation would remove that segment and reach another resource.
+
 ## [0.1.0] - 2026-12-06
 
 First release, before 1.0: the API can still change between minor versions. Published on crates.io as `mobilityhub-ocpi-types`, `mobilityhub-ocpi-client`,
