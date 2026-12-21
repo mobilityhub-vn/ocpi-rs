@@ -11,6 +11,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `tokens_2_3_0_router`, `Tokens230Config` and `Tokens230Handler`: the OCPI 2.3.0 Tokens module on the
   server. A token's `type`, and the `?type=` that selects it, may be a value the spec does not list
   (#276). An unknown token answers HTTP 404 with OCPI status 2004.
+- `OcpiClient::{get_tokens_2_3_0, put_token_2_3_0, patch_token_2_3_0, authorize_token_2_3_0}`: the
+  client side, carrying `v2_3_0::Token`. They take the token type as `&OpenEnum<TokenType>`, so a
+  token of a type the spec does not list can be pushed, listed and authorized (#276).
 
 ### Changed
 

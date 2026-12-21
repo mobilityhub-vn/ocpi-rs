@@ -8,7 +8,7 @@
 //! (`OcpiClient::{get_tokens,put_token,authorize_token}` + [`tokens_router`]).
 //! This test exercises that path end-to-end (`PUT` → paginated `GET` list →
 //! real-time `authorize`). A token with an unlisted type needs the 2.3.0
-//! Tokens transport, which follows in its own slice of #276.
+//! Tokens transport, tested in `m8_tokens_2_3_0.rs`.
 //!
 //! Spec: OCPI 2.3.0 — *Tokens* module (wire-identical to
 //! `specs/ocpi/2.2.1/mod_tokens.asciidoc`): Receiver `PUT` at
@@ -20,13 +20,10 @@ use std::sync::Arc;
 use ocpi_client::OcpiClient;
 use ocpi_server::{http::tokens_router, TokensConfig};
 // `v2_3_0::Token` is its own type since `TokenType` became an OpenEnum in 2.3.0
-// (#276). Until the 2.3.0 Tokens transport lands, a 2.3.0 party whose tokens use
-// a listed type still drives the 2.2.1 surface with the 2.2.1 `Token`, which is
-// what this test exercises.
+// (#276). A 2.3.0 party whose tokens all use a listed type can still drive the
+// 2.2.1 surface with the 2.2.1 `Token`, which is what this test exercises.
 use ocpi_types::v2_2_1::{Token, TokenType};
-// `AllowedType` (the authorize verdict) has no `v2_3_0` re-export of its own; it
-// is the shared 2.2.1 enum, imported here to read the reuse result — importing
-// it from `v2_2_1` is itself evidence the authorize surface is unforked.
+// `AllowedType` (the authorize verdict) is the same enum in 2.2.1 and 2.3.0.
 use ocpi_types::v2_2_1::AllowedType;
 use ocpi_types::{
     chrono::{Duration, TimeZone as _},
