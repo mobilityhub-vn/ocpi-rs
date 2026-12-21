@@ -6,6 +6,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `tokens_2_3_0_router`, `Tokens230Config` and `Tokens230Handler`: the OCPI 2.3.0 Tokens module on the
+  server. A token's `type`, and the `?type=` that selects it, may be a value the spec does not list
+  (#276). An unknown token answers HTTP 404 with OCPI status 2004.
+
 ### Changed
 
 - **`v2_3_0::Location::energy_mix` and `v2_3_0::Tariff::energy_mix` are the new `v2_3_0::EnergyMix`**,
@@ -16,6 +22,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `token_type: OpenEnum<TokenType>`; the 2.3.0 `Session`, `Cdr` (`cdr_token`) and `Location`
   (`publish_allowed_to`) use them. A 2.3.0 Session, CDR or Location whose token has a type the
   spec does not list used to fail as a whole. Convert the 2.2.1 types with `From`. Breaking.
+- **`v2_3_0::Token` and `v2_3_0::AuthorizationInfo` are their own types**, with an open token
+  `type`; they were re-exports of the 2.2.1 types. Convert with `From`. Breaking.
 
 ### Fixed
 

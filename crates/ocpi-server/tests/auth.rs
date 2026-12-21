@@ -35,6 +35,7 @@ fn routers(auth: &Auth) -> Vec<(&'static str, Router)> {
         tariffs_2_3_0_router,
         tokens_router,
         tokens_2_1_1_router,
+        tokens_2_3_0_router,
         commands_router,
         commands_2_1_1_router,
         commands_2_2_router,

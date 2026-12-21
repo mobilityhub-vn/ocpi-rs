@@ -9,16 +9,21 @@
 //! - [`CdrToken`], embedded in the 2.3.0 [`Session`](super::Session) and
 //!   [`Cdr`](super::Cdr);
 //! - [`PublishTokenType`], listed in the 2.3.0 [`Location`](super::Location)'s
-//!   `publish_allowed_to`.
+//!   `publish_allowed_to`;
+//! - [`Token`], the Tokens module object, and [`AuthorizationInfo`], the answer
+//!   to a real-time authorization, which embeds it.
 //!
 //! The 2.1.1, 2.2 and 2.2.1 types keep `TokenType` closed. A 2.2.1 value
 //! converts losslessly with `From`.
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::common::{CiString2, CiString3, CiString36};
+use crate::common::{CiString2, CiString3, CiString36, DisplayText};
 use crate::open_enum::OpenEnum;
-use crate::v2_2_1::TokenType;
+use crate::v2_2_1::{
+    AllowedType, EnergyContract, LocationReferences, ProfileType, TokenType, WhitelistType,
+};
 
 // ── CdrToken ──────────────────────────────────────────────────────────────────
 
@@ -92,6 +97,111 @@ impl From<crate::v2_2_1::PublishTokenType> for PublishTokenType {
             visual_number: publish.visual_number,
             issuer: publish.issuer,
             group_id: publish.group_id,
+        }
+    }
+}
+
+// ── Token ─────────────────────────────────────────────────────────────────────
+
+/// A Token object owned by the eMSP (OCPI 2.3.0).
+///
+/// The 2.2.1 [`crate::v2_2_1::Token`] with an open `type`. The `uid` + `type`
+/// combination is unique per eMSP, so a token with a type the spec does not
+/// list is a distinct token, kept and served under that type.
+///
+/// Spec: `specs/ocpi/2.3.0/mod_tokens.asciidoc` — Token object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Token {
+    /// ISO 3166-1 alpha-2 country code of the eMSP that owns this token.
+    pub country_code: CiString2,
+    /// Party ID of the eMSP that owns this token.
+    pub party_id: CiString3,
+    /// Unique ID by which this token (combined with `type`) can be identified.
+    pub uid: CiString36,
+    /// Type of the token: a listed [`TokenType`] or the partner's own value.
+    #[serde(rename = "type")]
+    pub token_type: OpenEnum<TokenType>,
+    /// Contract ID (eMA ID) within the eMSP's platform.
+    pub contract_id: CiString36,
+    /// Visual number printed on the token (e.g. RFID card), max 64 chars.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub visual_number: Option<String>,
+    /// Issuing company name (max 64 chars).
+    pub issuer: String,
+    /// Group ID that links multiple tokens belonging to the same EV driver.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub group_id: Option<CiString36>,
+    /// Whether this token is currently valid.
+    pub valid: bool,
+    /// Whitelist policy — when the CPO may authorize without contacting the eMSP.
+    pub whitelist: WhitelistType,
+    /// ISO 639-1 preferred language of the token owner (max 2 chars).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub language: Option<String>,
+    /// Default smart-charging profile preference for sessions started with this token.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub default_profile_type: Option<ProfileType>,
+    /// Energy supplier contract to use at the Charge Point, when supported.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub energy_contract: Option<EnergyContract>,
+    /// Timestamp when this token was last updated or created.
+    pub last_updated: DateTime<Utc>,
+}
+
+impl From<crate::v2_2_1::Token> for Token {
+    fn from(token: crate::v2_2_1::Token) -> Self {
+        Self {
+            country_code: token.country_code,
+            party_id: token.party_id,
+            uid: token.uid,
+            token_type: OpenEnum::Known(token.token_type),
+            contract_id: token.contract_id,
+            visual_number: token.visual_number,
+            issuer: token.issuer,
+            group_id: token.group_id,
+            valid: token.valid,
+            whitelist: token.whitelist,
+            language: token.language,
+            default_profile_type: token.default_profile_type,
+            energy_contract: token.energy_contract,
+            last_updated: token.last_updated,
+        }
+    }
+}
+
+// ── AuthorizationInfo ─────────────────────────────────────────────────────────
+
+/// Response to a real-time authorization request (OCPI 2.3.0).
+///
+/// The 2.2.1 [`crate::v2_2_1::AuthorizationInfo`], embedding the 2.3.0
+/// [`Token`].
+///
+/// Spec: `specs/ocpi/2.3.0/mod_tokens.asciidoc` — AuthorizationInfo object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthorizationInfo {
+    /// Whether charging is allowed at the optionally given location.
+    pub allowed: AllowedType,
+    /// The complete Token object for which authorization was requested.
+    pub token: Token,
+    /// Filtered location reference (only EVSEs the driver may use), when provided.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub location: Option<LocationReferences>,
+    /// Authorization reference returned by the eMSP (echoed in Session/CDR).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub authorization_reference: Option<CiString36>,
+    /// Optional display text with additional information for the EV driver.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub info: Option<DisplayText>,
+}
+
+impl From<crate::v2_2_1::AuthorizationInfo> for AuthorizationInfo {
+    fn from(info: crate::v2_2_1::AuthorizationInfo) -> Self {
+        Self {
+            allowed: info.allowed,
+            token: info.token.into(),
+            location: info.location,
+            authorization_reference: info.authorization_reference,
+            info: info.info,
         }
     }
 }
@@ -175,6 +285,76 @@ mod tests {
         assert_eq!(back, publish);
 
         assert!(serde_json::from_str::<crate::v2_2_1::PublishTokenType>(json).is_err());
+    }
+
+    /// The spec's RFID Token example (`mod_tokens.asciidoc`), with `type` given.
+    fn token_json(token_type: &str) -> String {
+        format!(
+            r#"{{
+                "country_code": "DE",
+                "party_id": "TNM",
+                "uid": "012345678",
+                "type": "{token_type}",
+                "contract_id": "DE8ACC12E46L89",
+                "visual_number": "DF000-2001-8999-1",
+                "issuer": "TheNewMotion",
+                "group_id": "DF000-2001-8999",
+                "valid": true,
+                "whitelist": "ALLOWED",
+                "language": "it",
+                "default_profile_type": "GREEN",
+                "energy_contract": {{
+                    "supplier_name": "Greenpeace Energy eG",
+                    "contract_id": "0123456789"
+                }},
+                "last_updated": "2018-12-10T17:25:10Z"
+            }}"#
+        )
+    }
+
+    #[test]
+    fn token_keeps_a_token_type_it_does_not_know() {
+        let json = token_json("ACME_WEARABLE");
+        let token: Token = serde_json::from_str(&json).unwrap();
+        assert_eq!(token.token_type.other(), Some("ACME_WEARABLE"));
+        let back: Token = serde_json::from_str(&serde_json::to_string(&token).unwrap()).unwrap();
+        assert_eq!(back, token);
+
+        assert!(serde_json::from_str::<crate::v2_2_1::Token>(&json).is_err());
+    }
+
+    #[test]
+    fn token_from_2_2_1_is_the_same_on_the_wire() {
+        let old: crate::v2_2_1::Token = serde_json::from_str(&token_json("RFID")).unwrap();
+        let converted = Token::from(old.clone());
+        assert_eq!(converted.token_type, OpenEnum::Known(TokenType::Rfid));
+        assert_eq!(
+            serde_json::to_value(&converted).unwrap(),
+            serde_json::to_value(&old).unwrap()
+        );
+    }
+
+    #[test]
+    fn authorization_info_embeds_the_2_3_0_token() {
+        let json = format!(
+            r#"{{ "allowed": "ALLOWED", "token": {}, "authorization_reference": "REF1" }}"#,
+            token_json("ACME_WEARABLE")
+        );
+        let info: AuthorizationInfo = serde_json::from_str(&json).unwrap();
+        assert_eq!(info.allowed, AllowedType::Allowed);
+        assert_eq!(info.token.token_type.other(), Some("ACME_WEARABLE"));
+        let back: AuthorizationInfo =
+            serde_json::from_str(&serde_json::to_string(&info).unwrap()).unwrap();
+        assert_eq!(back, info);
+
+        assert!(serde_json::from_str::<crate::v2_2_1::AuthorizationInfo>(&json).is_err());
+
+        let old: crate::v2_2_1::AuthorizationInfo =
+            serde_json::from_str(&json.replace("ACME_WEARABLE", "RFID")).unwrap();
+        assert_eq!(
+            serde_json::to_value(AuthorizationInfo::from(old.clone())).unwrap(),
+            serde_json::to_value(&old).unwrap()
+        );
     }
 
     #[test]

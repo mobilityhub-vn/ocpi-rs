@@ -74,12 +74,14 @@
 //!   2.3.0 [`Tariff`] in its `tariffs` list.
 //! - **TokenType** — an `OpenEnum` in 2.3.0 (#276): the `tokens` submodule forks
 //!   [`CdrToken`] (in [`Session`] and [`Cdr`]) and [`PublishTokenType`] (in
-//!   [`Location`]). `Token`, `AuthorizationInfo` and the Commands objects still
-//!   re-export the 2.2.1 types, so their `TokenType` stays closed for now.
+//!   [`Location`]), and the Tokens module's [`Token`] and [`AuthorizationInfo`].
+//!   The Commands objects still re-export the 2.2.1 types, so their `TokenType`
+//!   stays closed for now.
 //!
-//! Every forked object has its 2.3.0 transport: the `…_2_3_0` client methods
-//! and server routers. Modules without a 2.3.0 delta (Tokens, Commands,
-//! ChargingProfiles, HubClientInfo) use the 2.2.1 transport unchanged.
+//! Every forked object has its 2.3.0 transport (the `…_2_3_0` client methods
+//! and server routers), except that Tokens has its server router
+//! (`tokens_2_3_0_router`) but no 2.3.0 client methods yet (#276). Modules without a 2.3.0 delta (Commands, ChargingProfiles,
+//! HubClientInfo) use the 2.2.1 transport unchanged.
 
 // ── Payments (new in 2.3.0) ───────────────────────────────────────────────────
 //
@@ -151,10 +153,11 @@ mod sessions;
 pub use sessions::Session;
 
 // `TokenType` is an `OpenEnum` in 2.3.0 (#276), so every 2.3.0 object whose
-// `type` is a `TokenType` forks: `CdrToken` (in `Session` and `Cdr`) and
-// `PublishTokenType` (in `Location`).
+// `type` is a `TokenType` forks: `CdrToken` (in `Session` and `Cdr`),
+// `PublishTokenType` (in `Location`), and the Tokens module's `Token` and
+// `AuthorizationInfo`.
 mod tokens;
-pub use tokens::{CdrToken, PublishTokenType};
+pub use tokens::{AuthorizationInfo, CdrToken, PublishTokenType, Token};
 
 // ── Functional + configuration module types ───────────────────────────────────
 //
@@ -164,7 +167,7 @@ pub use tokens::{CdrToken, PublishTokenType};
 // `v2_3_0`-local override — the ones that have already landed no longer appear
 // below; every still-wire-identical 2.2.1 type remains reachable here unchanged.
 pub use crate::v2_2_1::{
-    AuthMethod, AuthorizationInfo, CancelReservation, Capability, CdrDimension, CdrDimensionType,
+    AllowedType, AuthMethod, CancelReservation, Capability, CdrDimension, CdrDimensionType,
     ChargingPeriod, ChargingPreferences, ChargingPreferencesResponse, ChargingProfile,
     ChargingProfilePeriod, ChargingProfileResponse, ChargingProfileResponseType,
     ChargingProfileResult, ChargingProfileResultType, ChargingRateUnit, ClearProfileResult,
@@ -174,7 +177,7 @@ pub use crate::v2_2_1::{
     ParkingType, PowerType, PriceComponent, ProfileType, RegularHours, ReservationRestrictionType,
     ReserveNow, SessionStatus, SetChargingProfile, SignedData, SignedValue, StartSession, Status,
     StatusSchedule, StopSession, TariffDimensionType, TariffElement, TariffRestrictions,
-    TariffType, Token, TokenType, UnlockConnector, WhitelistType,
+    TariffType, TokenType, UnlockConnector, WhitelistType,
 };
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -357,8 +360,9 @@ mod tests {
         // into a `v2_3_0`-local override (the `hub_party_id` field), so it is no
         // longer an alias of `v2_2_1::Credentials`. `CredentialsRole` stays
         // wire-identical and is still covered by the re-export path.
+        // NOTE: `Token` is absent too — its `type` is an open `TokenType` in 2.3.0
+        // (#276), so it forks (see `mod tokens`).
         let _: fn(crate::v2_2_1::CredentialsRole) -> super::CredentialsRole = |x| x;
-        let _: fn(crate::v2_2_1::Token) -> super::Token = |x| x;
         let _: fn(crate::v2_2_1::StartSession) -> super::StartSession = |x| x;
         let _: fn(crate::v2_2_1::ChargingProfile) -> super::ChargingProfile = |x| x;
         let _: fn(crate::v2_2_1::ClientInfo) -> super::ClientInfo = |x| x; // HubClientInfo
@@ -376,15 +380,10 @@ mod tests {
     }
 
     #[test]
-    fn token_2_3_0_reuse_wire_is_identical_to_2_2_1() {
-        // Tokens carries **no** 2.3.0 wire delta (see the 2.3.0 changelog — the
-        // delta set is Payments, Locations, tax, Credentials, extensibility, none
-        // of which touches Tokens), so `v2_3_0::Token` MUST be the very same type
-        // as `v2_2_1::Token` — the compile-time identity is asserted in
-        // `reuse_types_stay_aliases_of_2_2_1`. This checks the claim one layer
-        // down: the *wire* agrees. A token parsed on the `v2_3_0` path and the
-        // 2.2.1 path is the same value and serializes to the same bytes, so a
-        // 2.3.0 party drives Tokens over the unqualified 2.2.1 surface unchanged.
+    fn token_2_3_0_wire_is_identical_to_2_2_1_for_a_listed_type() {
+        // The only 2.3.0 Tokens delta is that `type` is an open `TokenType`
+        // (#276). For a listed type the wire is unchanged: a token parsed on the
+        // `v2_3_0` path and on the 2.2.1 path serializes to the same bytes.
         let json = r#"{
             "country_code": "DE",
             "party_id": "TNM",
@@ -398,8 +397,8 @@ mod tests {
         }"#;
         let via_2_3_0: super::Token = serde_json::from_str(json).unwrap();
         let via_2_2_1: crate::v2_2_1::Token = serde_json::from_str(json).unwrap();
-        // Same nominal type, same value.
-        assert_eq!(via_2_3_0, via_2_2_1);
+        // The same value, once converted.
+        assert_eq!(via_2_3_0, super::Token::from(via_2_2_1.clone()));
         // Same bytes on the wire — no field added, dropped, or renamed for 2.3.0.
         assert_eq!(
             serde_json::to_value(&via_2_3_0).unwrap(),
