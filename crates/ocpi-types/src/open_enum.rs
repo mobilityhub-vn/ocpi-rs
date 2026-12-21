@@ -11,15 +11,17 @@
 //! - `v2_3_0::Evse` (`capabilities`, `parking_restrictions`)
 //! - `v2_3_0::Location` (`parking_type`, `facilities`)
 //! - `v2_3_0::Parking` (`vehicle_types`)
+//! - `v2_3_0::EnvironmentalImpact` (`category`), inside the `v2_3_0::EnergyMix`
+//!   of a Location or Tariff
 //! - `v2_3_0::CdrLocation` (`connector_standard`), so a record for a custom
 //!   connector is not lost
 //!
 //! The 2.1.1, 2.2 and 2.2.1 types stay closed: those versions do not allow
 //! other values, so an unknown one is an error there.
 //!
-//! The spec's remaining `OpenEnum`s are still closed in this crate, because
-//! they sit in types that 2.3.0 shares with 2.2.1: `TokenType`, `CommandType`,
-//! `ImageCategory` and `EnvironmentalImpactCategory`.
+//! `TokenType` and `CommandType` are still closed in this crate, because they
+//! sit in types that 2.3.0 shares with 2.2.1. `ImageCategory` is not checked in
+//! any version: `Image::category` is a plain string.
 
 use serde::de::value::{Error as ValueError, StrDeserializer};
 use serde::de::{self, DeserializeOwned};

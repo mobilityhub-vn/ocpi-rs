@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **`v2_3_0::Location::energy_mix` and `v2_3_0::Tariff::energy_mix` are the new `v2_3_0::EnergyMix`**,
+  whose `EnvironmentalImpact::category` is an `OpenEnum<EnvironmentalImpactCategory>`. OCPI 2.3.0 lets a
+  partner add impact categories; a Location or Tariff carrying one used to fail as a whole. Convert a
+  2.2.1 mix with `v2_3_0::EnergyMix::from`. Breaking.
+
 ### Fixed
 
 - **Object ids are percent-encoded in URLs.** An OCPI id is a `CiString`, which allows any printable
