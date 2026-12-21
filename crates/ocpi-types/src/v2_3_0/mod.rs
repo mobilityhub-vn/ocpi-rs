@@ -22,9 +22,9 @@
 //!
 //! Everything else — the response envelope, status codes, the role-bearing
 //! `Endpoint` / `VersionDetails` version layer (unchanged since **2.2**), and
-//! the bulk of the functional objects (Sessions, Tokens, Commands,
-//! ChargingProfiles, HubClientInfo, and the wire-identical Locations /
-//! Tariffs / CDRs surface) — is **shared** between 2.2.1 and 2.3.0.
+//! the bulk of the functional objects (most of Commands, ChargingProfiles,
+//! HubClientInfo, and the wire-identical parts of the Locations / Tariffs /
+//! CDRs surface) — is **shared** between 2.2.1 and 2.3.0.
 //!
 //! ## Convention: alias-by-default, override-only-the-deltas
 //!
@@ -74,13 +74,15 @@
 //!   2.3.0 [`Tariff`] in its `tariffs` list.
 //! - **TokenType** — an `OpenEnum` in 2.3.0 (#276): the `tokens` submodule forks
 //!   [`CdrToken`] (in [`Session`] and [`Cdr`]) and [`PublishTokenType`] (in
-//!   [`Location`]), and the Tokens module's [`Token`] and [`AuthorizationInfo`].
-//!   The Commands objects still re-export the 2.2.1 types, so their `TokenType`
-//!   stays closed for now.
+//!   [`Location`]), the Tokens module's [`Token`] and [`AuthorizationInfo`], and
+//!   the Commands objects that embed a Token, [`StartSession`] and [`ReserveNow`]
+//!   (the `commands` submodule). The other Commands objects re-export 2.2.1.
 //!
 //! Every forked object has its 2.3.0 transport (the `…_2_3_0` client methods
-//! and server routers). Modules without a 2.3.0 delta (Commands,
-//! ChargingProfiles, HubClientInfo) use the 2.2.1 transport unchanged.
+//! and server routers), except that the 2.3.0 [`StartSession`] and
+//! [`ReserveNow`] have no 2.3.0 Commands transport yet (#276). Modules without
+//! a 2.3.0 delta (ChargingProfiles, HubClientInfo) use the 2.2.1 transport
+//! unchanged.
 
 // ── Payments (new in 2.3.0) ───────────────────────────────────────────────────
 //
@@ -157,6 +159,9 @@ pub use sessions::Session;
 // `AuthorizationInfo`.
 mod tokens;
 pub use tokens::{AuthorizationInfo, CdrToken, PublishTokenType, Token};
+// The Commands objects that embed a whole Token fork with it.
+mod commands;
+pub use commands::{ReserveNow, StartSession};
 
 // ── Functional + configuration module types ───────────────────────────────────
 //
@@ -174,9 +179,9 @@ pub use crate::v2_2_1::{
     CommandType, ConnectionStatus, ConnectorFormat, ConnectorType, DayOfWeek, EnergyContract,
     ExceptionalPeriod, Facility, Hours, ImageCategory, LocationReferences, ParkingRestriction,
     ParkingType, PowerType, PriceComponent, ProfileType, RegularHours, ReservationRestrictionType,
-    ReserveNow, SessionStatus, SetChargingProfile, SignedData, SignedValue, StartSession, Status,
-    StatusSchedule, StopSession, TariffDimensionType, TariffElement, TariffRestrictions,
-    TariffType, TokenType, UnlockConnector, WhitelistType,
+    SessionStatus, SetChargingProfile, SignedData, SignedValue, Status, StatusSchedule,
+    StopSession, TariffDimensionType, TariffElement, TariffRestrictions, TariffType, TokenType,
+    UnlockConnector, WhitelistType,
 };
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -360,9 +365,11 @@ mod tests {
         // longer an alias of `v2_2_1::Credentials`. `CredentialsRole` stays
         // wire-identical and is still covered by the re-export path.
         // NOTE: `Token` is absent too — its `type` is an open `TokenType` in 2.3.0
-        // (#276), so it forks (see `mod tokens`).
+        // (#276), so it forks (see `mod tokens`), and so do `StartSession` and
+        // `ReserveNow`, which embed it (see `mod commands`). The other Commands
+        // objects stay aliases (`StopSession` below).
         let _: fn(crate::v2_2_1::CredentialsRole) -> super::CredentialsRole = |x| x;
-        let _: fn(crate::v2_2_1::StartSession) -> super::StartSession = |x| x;
+        let _: fn(crate::v2_2_1::StopSession) -> super::StopSession = |x| x;
         let _: fn(crate::v2_2_1::ChargingProfile) -> super::ChargingProfile = |x| x;
         let _: fn(crate::v2_2_1::ClientInfo) -> super::ClientInfo = |x| x; // HubClientInfo
 

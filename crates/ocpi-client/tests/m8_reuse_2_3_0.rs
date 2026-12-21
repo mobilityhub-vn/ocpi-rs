@@ -10,7 +10,10 @@
 //! delta — Versions, Tokens, **Commands**, **ChargingProfiles**,
 //! **HubClientInfo** — so `ocpi_types::v2_3_0::X` *is* `ocpi_types::v2_2_1::X`
 //! (a compile-time identity, ratified by the `reuse_types_stay_aliases_of_2_2_1`
-//! assertions in `crates/ocpi-types/src/v2_3_0/mod.rs`).
+//! assertions in `crates/ocpi-types/src/v2_3_0/mod.rs`). The exception is the
+//! open `TokenType` (#276): the Tokens objects and the Commands objects that
+//! embed a Token (`StartSession`, `ReserveNow`) fork for it, and are
+//! wire-identical to 2.2.1 for a token of a listed type.
 //!
 //! **Tokens** already has its reuse *exercised* end-to-end over the unqualified
 //! 2.2.1 transport (`m8_tokens_reuse_2_3_0.rs`, #205). This file closes the same
@@ -44,8 +47,12 @@ use ocpi_server::{
 // client/server surface directly.
 use ocpi_types::v2_3_0::{
     ClientInfo, CommandResponseType, CommandResult, CommandResultType, ConnectionStatus,
-    StartSession,
 };
+// `v2_3_0::StartSession` is its own type since it embeds the 2.3.0 `Token`, whose
+// `type` is an OpenEnum (#276). A 2.3.0 party whose token has a listed type can
+// still drive the 2.2.1 Commands surface with the 2.2.1 `StartSession`, which is
+// what this test exercises.
+use ocpi_types::v2_2_1::StartSession;
 use ocpi_types::{
     chrono::{Duration, TimeZone as _},
     serde_json,
@@ -74,8 +81,9 @@ fn serve(listener: tokio::net::TcpListener, router: axum::Router) {
 
 // ── Commands ──────────────────────────────────────────────────────────────────
 
-/// A spec-shaped 2.3.0 `START_SESSION` body (wire-identical to 2.2.1: it carries
-/// the full `Token`, and the connector fields stay optional).
+/// A spec-shaped `START_SESSION` body. With a listed token type it is the same
+/// JSON in 2.2.1 and 2.3.0: it carries the full `Token`, and the connector
+/// fields stay optional.
 fn start_session(response_url: &str) -> StartSession {
     let json = serde_json::json!({
         "response_url": response_url,
@@ -98,9 +106,9 @@ fn start_session(response_url: &str) -> StartSession {
 
 /// A 2.3.0 party drives the wire-identical **Commands** module end-to-end over
 /// the *existing* 2.2.1 `commands_router` — no `_2_3_0` method is minted or
-/// needed. `START_SESSION` is deserialized on the wire into `v2_3_0::StartSession`
-/// (== `v2_2_1::StartSession`), the CPO returns a valid `CommandResponse`, and the
-/// async `CommandResult` callback rides the same router.
+/// needed for a token of a listed type. `START_SESSION` deserializes on the wire,
+/// the CPO returns a valid `CommandResponse`, and the async `CommandResult`
+/// callback rides the same router.
 #[tokio::test]
 async fn m8_commands_2_3_0_reuse_start_session_and_result_callback() {
     let (listener, base) = bind().await;
