@@ -38,7 +38,7 @@ serde = { version = "1.0", features = ["derive"] }
 # `decimal` module of ocpi-types).
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 chrono = { version = "0.4", features = ["serde"] }
-base64 = "0.22"
+base64 = "0.23"
 # Exact decimals for money. Its own `serde` feature stays off on purpose: a
 # money field without this crate's adapter then fails to compile instead of
 # going out as a string.
