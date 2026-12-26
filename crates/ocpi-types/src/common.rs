@@ -92,6 +92,15 @@ impl<const MAX: usize> TryFrom<&str> for CiString<MAX> {
     }
 }
 
+/// Parses like [`TryFrom<&str>`]: the same inputs are accepted, with the same error.
+impl<const MAX: usize> std::str::FromStr for CiString<MAX> {
+    type Err = OcpiError;
+
+    fn from_str(s: &str) -> Result<Self, OcpiError> {
+        Self::try_from(s)
+    }
+}
+
 impl<const MAX: usize> TryFrom<String> for CiString<MAX> {
     type Error = OcpiError;
 
@@ -180,6 +189,15 @@ impl TryFrom<&str> for Url {
             )));
         }
         Ok(Self(s.to_owned()))
+    }
+}
+
+/// Parses like [`TryFrom<&str>`]: the same inputs are accepted, with the same error.
+impl std::str::FromStr for Url {
+    type Err = OcpiError;
+
+    fn from_str(s: &str) -> Result<Self, OcpiError> {
+        Self::try_from(s)
     }
 }
 
@@ -853,5 +871,64 @@ mod tests {
         assert!(m.environ_impact.is_empty());
         assert!(m.supplier_name.is_none());
         assert!(m.energy_product_name.is_none());
+    }
+
+    /// `str::parse` and `TryFrom<&str>` are one rule: the same value for input that is taken, the
+    /// same error for input that is refused.
+    #[test]
+    fn ci_string_from_str_agrees_with_try_from() {
+        for input in [
+            "",
+            "NL",
+            "aBc",
+            "ab cd",
+            "ABCD",
+            "Zürich",
+            "tab\there",
+            "\u{7f}",
+        ] {
+            let parsed = input.parse::<CiString<3>>();
+            let converted = CiString::<3>::try_from(input);
+            match (parsed, converted) {
+                (Ok(a), Ok(b)) => {
+                    assert_eq!(a.as_str(), b.as_str(), "{input:?}");
+                    assert_eq!(a.as_str(), input);
+                }
+                (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string(), "{input:?}"),
+                (a, b) => panic!("{input:?}: parse gave {a:?}, try_from gave {b:?}"),
+            }
+        }
+        assert!("NL".parse::<CiString<3>>().is_ok());
+        assert!("ABCD".parse::<CiString<3>>().is_err());
+        assert!("Zürich".parse::<CiString<255>>().is_err());
+    }
+
+    #[test]
+    fn url_from_str_agrees_with_try_from() {
+        let longest = format!("https://example.com/{}", "a".repeat(255 - 20));
+        let too_long = format!("{longest}a");
+        for input in [
+            "",
+            "https://example.com/ocpi/versions",
+            longest.as_str(),
+            too_long.as_str(),
+        ] {
+            let parsed = input.parse::<Url>();
+            let converted = Url::try_from(input);
+            match (parsed, converted) {
+                (Ok(a), Ok(b)) => {
+                    assert_eq!(a, b, "{} bytes", input.len());
+                    assert_eq!(a.as_str(), input);
+                }
+                (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string()),
+                (a, b) => panic!(
+                    "{} bytes: parse gave {a:?}, try_from gave {b:?}",
+                    input.len()
+                ),
+            }
+        }
+        assert_eq!(longest.len(), 255);
+        assert!(longest.parse::<Url>().is_ok());
+        assert!(too_long.parse::<Url>().is_err());
     }
 }
