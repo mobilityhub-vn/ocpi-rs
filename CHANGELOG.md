@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `FromStr` for `CiString<N>` and `Url`, so `"NL".parse::<CiString3>()` works. It is the same rule as
+  `TryFrom<&str>`, which stays: the same inputs are accepted, with the same `OcpiError`.
 - `tokens_2_3_0_router`, `Tokens230Config` and `Tokens230Handler`: the OCPI 2.3.0 Tokens module on the
   server. A token's `type`, and the `?type=` that selects it, may be a value the spec does not list
   (#276). An unknown token answers HTTP 404 with OCPI status 2004.
